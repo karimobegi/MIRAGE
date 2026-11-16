@@ -134,7 +134,7 @@ public class PostProcessor : MonoBehaviour, IEffectHandler
         if(activeShader == null) return;
         activeShader.SetInt("_UseDepthFilter", depthEstimationRunner.IsDepthFilteringActive ? 1 : 0);
         activeShader.SetInt("_DepthObjectCapacity", depthEstimationRunner.MaxObjects);
-        activeShader.SetBuffer(kernelHandle, "outputArray", segmentationRunner.OutputBuffer);
+        activeShader.SetBuffer(kernelHandle, "outputArray", segmentationRunner.ActiveOutputBuffer);
         activeShader.SetBuffer(kernelHandle, "objectDepths", depthEstimationRunner.ObjectDepthBuffer);   
         activeShader.Dispatch(kernelHandle, Mathf.CeilToInt(segmentationRunner.OutputWidth / 8f), Mathf.CeilToInt(segmentationRunner.OutputHeight / 8f), 1);
     }

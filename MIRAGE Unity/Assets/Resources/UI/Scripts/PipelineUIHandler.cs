@@ -41,6 +41,10 @@ public class PipelineUIHandler : MonoBehaviour
     private InpaintingRunner inpaintingRunner;
     private YOLOSegmentationRunner segmentationRunner;
     private EffectSelectorPanel effectSelector;
+    private PartParsingRunner partParsingRunner;
+    // Body parts (optional SCHP model) are listed on a second page of the class column
+    private readonly List<GameObject> objectToggles = new List<GameObject>();
+    private readonly List<GameObject> bodyPartToggles = new List<GameObject>();
 
     private void Awake()
     {
@@ -50,6 +54,7 @@ public class PipelineUIHandler : MonoBehaviour
         if (LayerSettings == null) LayerSettings = new List<Toggle>();
         foreach (EffectType type in Enum.GetValues(typeof(EffectType)))
             effectSettings[type] = new List<EffectSetting>();
+        AddBodyPartClasses();
         if (CheckBoxPrefab == null || CheckBoxContainer == null) return;
         foreach (var setting in ClassSettings)
         {
@@ -58,7 +63,72 @@ public class PipelineUIHandler : MonoBehaviour
             if (checkbox.text != null) checkbox.text.text = setting.ClassName;
             checkbox.ClassSetting = setting;
             classToggles.Add(checkbox);
+            if (setting.IsBodyPart)
+            {
+                checkbox.gameObject.SetActive(false);
+                bodyPartToggles.Add(checkbox.gameObject);
+            }
+            else objectToggles.Add(checkbox.gameObject);
         }
+        BuildBodyPartPageSwitch();
+    }
+
+    /// <summary>
+    /// Body parts are only offered if the PartParsing model (SCHP) is part of the scene and has an ONNX assigned.
+    /// They are regular classes (with body part IDs, see BodyParts.cs), so presets can store them.
+    /// </summary>
+    private void AddBodyPartClasses()
+    {
+        var runner = FindAnyObjectByType<PartParsingRunner>(FindObjectsInactive.Include);
+        if (runner == null || runner.ModelAsset == null) return;
+        var known = new HashSet<string>(ClassSettings.Where(item => item.ClassID != null)
+            .Select(item => MiragePresetStore.ClassKey(item.ClassID)), StringComparer.Ordinal);
+        foreach (var part in BodyPartClassSettings())
+            if (known.Add(MiragePresetStore.ClassKey(part.ClassID))) ClassSettings.Add(part);
+    }
+
+    /// <summary>
+    /// Selectable body parts. Several LIP labels are merged where it makes sense for the user (e.g. Shoes, Upper Wear),
+    /// so all of them fit on the (small) class column. Left/Right refer to the depicted person.
+    /// </summary>
+    private static List<ClassSetting> BodyPartClassSettings()
+    {
+        ClassSetting Group(string name, params int[] parts) =>
+            new ClassSetting { ClassName = name, ClassID = parts.Select(part => BodyParts.Encode(part)).ToArray() };
+        return new List<ClassSetting>
+        {
+            Group("Face", BodyParts.Face),
+            Group("Hair", BodyParts.Hair),
+            Group("Headwear", BodyParts.Hat, BodyParts.Sunglasses),
+            Group("Upper Wear", BodyParts.UpperClothes, BodyParts.Coat, BodyParts.Dress, BodyParts.Jumpsuits, BodyParts.Scarf),
+            Group("Lower Wear", BodyParts.Pants, BodyParts.Skirt),
+            Group("L. Arm", BodyParts.LeftArm),
+            Group("R. Arm", BodyParts.RightArm),
+            Group("L. Leg", BodyParts.LeftLeg),
+            Group("R. Leg", BodyParts.RightLeg),
+            Group("Shoes", BodyParts.LeftShoe, BodyParts.RightShoe),
+            Group("Gloves/Socks", BodyParts.Glove, BodyParts.Socks),
+        };
+    }
+
+    /// <summary>
+    /// The class column is narrow, so a switch at its top toggles between the object classes and the body parts of a person.
+    /// Selections are kept when switching pages.
+    /// </summary>
+    private void BuildBodyPartPageSwitch()
+    {
+        if (bodyPartToggles.Count == 0) return;
+        var pageSwitch = Instantiate(CheckBoxPrefab, CheckBoxContainer).GetComponent<ToggleClass>();
+        if (pageSwitch == null) return;
+        pageSwitch.IsPageSwitch = true;
+        if (pageSwitch.text != null) pageSwitch.text.text = "Body Parts >";
+        pageSwitch.OnPageSwitch = showBodyParts =>
+        {
+            if (pageSwitch.text != null) pageSwitch.text.text = showBodyParts ? "< Objects" : "Body Parts >";
+            foreach (var toggle in objectToggles) if (toggle != null) toggle.SetActive(!showBodyParts);
+            foreach (var toggle in bodyPartToggles) if (toggle != null) toggle.SetActive(showBodyParts);
+        };
+        pageSwitch.transform.SetSiblingIndex(Mathf.Min(1, CheckBoxContainer.childCount - 1)); // directly below the header
     }
 
     private IEnumerator Start()
@@ -83,6 +153,7 @@ public class PipelineUIHandler : MonoBehaviour
             .Where(behaviour => behaviour.gameObject.scene == gameObject.scene && behaviour.gameObject.activeInHierarchy)
             .OfType<IEffectHandler>().ToList();
         segmentationRunner = FindAnyObjectByType<YOLOSegmentationRunner>();
+        partParsingRunner = FindAnyObjectByType<PartParsingRunner>();
         depthRunner = FindAnyObjectByType<DepthEstimationRunner>();
         var pipeline = FindAnyObjectByType<Pipeline>();
         inpaintingRunner = pipeline != null ? pipeline.ActiveInpaintingModel :
@@ -429,6 +500,9 @@ public class PipelineUIHandler : MonoBehaviour
                     if (control.SliderText != null) control.SliderText.text = setting.updateRate.ToString("0.00");
                 }
             }
+            // The (expensive) body part model only runs while a body part is selected
+            if (partParsingRunner != null)
+                partParsingRunner.IsEnabled = preset.classes.Any(category => category.classIds.Any(BodyParts.IsPartId));
             if (depthRunner != null) depthRunner.IsEnabled = preset.depthEnabled;
             if (inpaintingRunner != null) inpaintingRunner.IsEnabled = preset.inpaintingEnabled;
             // Model state is set directly; Start-order-dependent toggle callbacks are not needed.
@@ -497,4 +571,7 @@ public struct ClassSetting
 {
     public string ClassName;
     public int[] ClassID;
+
+    /// <summary>True if this setting selects body parts of a person instead of an object class</summary>
+    public bool IsBodyPart => ClassID != null && ClassID.Length > 0 && BodyParts.IsPartId(ClassID[0]);
 }

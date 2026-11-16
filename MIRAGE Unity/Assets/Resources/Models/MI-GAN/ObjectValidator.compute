@@ -34,7 +34,8 @@ void ValidateObjects(uint3 id : SV_DispatchThreadID)
     }
     for (uint i = 0; i < NumSelectedClasses; i++) {
         InpaintingSetting setting = SelectedClasses[i];
-        if (setting.ClassId == (int)classId &&
+        // Body part settings (ClassId >= 1000, see BodyParts.cs) select single pixels and are evaluated in CreateMask.compute
+        if (setting.ClassId < 1000 && setting.ClassId == (int)classId &&
             (UseDepthFilter == 0 || (depth >= setting.MinDepth && depth <= setting.MaxDepth))) {
             ValidObjects[index] = 1;
             return;

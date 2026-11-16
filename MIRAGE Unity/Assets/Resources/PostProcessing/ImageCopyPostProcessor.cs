@@ -47,7 +47,7 @@ public class ImageCopyPostProcessor : ImagePostProcessor, IEffectHandler
        if (activeShader == null) return;
        activeShader.SetInt("_UseDepthFilter", depthEstimationRunner.IsDepthFilteringActive ? 1 : 0);
        activeShader.SetInt("_DepthObjectCapacity", depthEstimationRunner.MaxObjects);
-       activeShader.SetBuffer(kernelHandle, "outputArray", segmentationRunner.OutputBuffer);
+       activeShader.SetBuffer(kernelHandle, "outputArray", segmentationRunner.ActiveOutputBuffer);
        activeShader.SetTexture(kernelHandle, "InputTexture", Input);
        activeShader.SetBuffer(kernelHandle, "objectDepths", depthEstimationRunner.ObjectDepthBuffer);   
        activeShader.Dispatch(kernelHandle, Mathf.CeilToInt(segmentationRunner.ImageWidth / 8f), Mathf.CeilToInt(segmentationRunner.ImageHeight / 8f), 1);

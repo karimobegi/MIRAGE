@@ -56,6 +56,8 @@ public sealed class MiragePresetRunner
 public sealed class MiragePresetStore
 {
     public const int MaximumFileBytes = 1024 * 1024;
+    // Object classes plus body part codes (part * 1000 + class, see BodyParts.cs)
+    private const int MaxClassId = 20999;
     private const string LastSessionFile = ".last-session.json";
     private readonly string directory;
     private static readonly string[] Effects = {
@@ -156,7 +158,7 @@ public sealed class MiragePresetStore
         foreach (var item in preset.classes)
         {
             if (item == null || item.classIds == null || item.classIds.Length == 0 || item.classIds.Length > 256 ||
-                item.classIds.Any(id => id < 0 || id > 10000) || item.classIds.Distinct().Count() != item.classIds.Length ||
+                item.classIds.Any(id => id < 0 || id > MaxClassId) || item.classIds.Distinct().Count() != item.classIds.Length ||
                 item.effects == null || item.effects.Count > 64 || !classGroups.Add(ClassKey(item.classIds)))
                 return Invalid("The preset contains an invalid or duplicate object category.", out error);
             foreach (var effect in item.effects)

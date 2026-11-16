@@ -26,6 +26,7 @@ namespace UnityEngine
         public static readonly List<Object> Objects = new List<Object>();
         public Object() { Objects.Add(this); }
         public static T FindAnyObjectByType<T>() where T : Object => Objects.OfType<T>().FirstOrDefault();
+        public static T FindAnyObjectByType<T>(FindObjectsInactive inactive) where T : Object => Objects.OfType<T>().FirstOrDefault();
         public static T[] FindObjectsByType<T>(FindObjectsSortMode mode) where T : Object => Objects.OfType<T>().ToArray();
         public static T[] FindObjectsByType<T>(FindObjectsInactive inactive,FindObjectsSortMode mode) where T : Object => Objects.OfType<T>().ToArray();
         public static T Instantiate<T>(T value) where T : Object

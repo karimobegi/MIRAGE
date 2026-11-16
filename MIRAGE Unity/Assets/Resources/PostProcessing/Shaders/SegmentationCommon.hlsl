@@ -26,11 +26,27 @@ bool IsDepthInRange(float depth, float minimum, float maximum)
     return _UseDepthFilter == 0 || (isfinite(depth) && depth > 0 && depth >= minimum && depth <= maximum);
 }
 
+// Class codes: plain YOLO class IDs (< PART_BASE) or body parts of a person: part * PART_BASE + classId (see BodyParts.cs)
+// A setting with a plain class ID matches the whole class including its body parts,
+// a setting with a body part ID only matches exactly that body part.
+#define PART_BASE 1000
+
+// YOLO class of a class code (-1 for background, which never matches a setting)
+int BaseClassOf(int classCode)
+{
+    return classCode < 0 ? -1 : (int)((uint)classCode % (uint)PART_BASE);
+}
+
+bool ClassMatches(int settingId, int pixelCode)
+{
+    return settingId >= PART_BASE ? settingId == pixelCode : settingId == BaseClassOf(pixelCode);
+}
+
 bool IsClassSelected(int classIndex)
 {
     for (int i = 0; i < selectedClassesCount; i++)
     {
-        if (selectedClasses[i].classId == classIndex)
+        if (ClassMatches(selectedClasses[i].classId, classIndex))
             return true;
     }
     return false;
@@ -40,7 +56,7 @@ bool IsClassSelected(int classId, float depth)
 {
     for (int i = 0; i < selectedClassesCount; i++)
     {
-        if (selectedClasses[i].classId == classId)
+        if (ClassMatches(selectedClasses[i].classId, classId))
         {
             if (IsDepthInRange(depth, selectedClasses[i].minRange, selectedClasses[i].maxRange))
             {
@@ -53,17 +69,35 @@ bool IsClassSelected(int classId, float depth)
 
 float4 GetColorForClassAndDepth(int classId, float depth)
 {
-    for (int i = 0; i < selectedClassesCount; i++)
+    float4 result = float4(0, 0, 0, 0);
+    bool found = false;
+
+    // Body part settings are more specific than whole class settings, so they take precedence (first pass).
+    // Without body part codes this behaves exactly like before.
+    if (classId >= PART_BASE)
     {
-        if (selectedClasses[i].classId == classId)
+        for (int i = 0; i < selectedClassesCount && !found; i++)
         {
-            if (IsDepthInRange(depth, selectedClasses[i].minRange, selectedClasses[i].maxRange))
+            if (selectedClasses[i].classId == classId &&
+                IsDepthInRange(depth, selectedClasses[i].minRange, selectedClasses[i].maxRange))
             {
-                return selectedClasses[i].color;
+                result = selectedClasses[i].color;
+                found = true;
             }
         }
     }
-    return float4(0, 0, 0, 0);
+
+    int baseClass = BaseClassOf(classId);
+    for (int j = 0; j < selectedClassesCount && !found; j++)
+    {
+        if (selectedClasses[j].classId < PART_BASE && selectedClasses[j].classId == baseClass &&
+            IsDepthInRange(depth, selectedClasses[j].minRange, selectedClasses[j].maxRange))
+        {
+            result = selectedClasses[j].color;
+            found = true;
+        }
+    }
+    return result;
 }
 
 #endif

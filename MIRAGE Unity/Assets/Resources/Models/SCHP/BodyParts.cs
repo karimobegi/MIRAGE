@@ -1,0 +1,62 @@
+/// <summary>
+/// Definition of the human body parts produced by the SCHP (Self-Correction-Human-Parsing) LIP model
+/// https://github.com/GoGoDuck912/Self-Correction-Human-Parsing
+///
+/// Encoding of body parts in the segmentation buffer
+/// -------------------------------------------------
+/// The segmentation buffer (<see cref="SegmentationRunner.OutputBuffer"/>) stores one int2 per pixel: (object index, class code).
+/// Without part parsing the class code is simply the YOLO class ID (0-79).
+/// With part parsing, pixels of a person that were assigned to a body part get the code
+///
+///     code = part * <see cref="PartBase"/> + personClassId        (e.g. Face of a person: 13 * 1000 + 0 = 13000)
+///
+/// Effect settings use the very same encoding for their ClassID:
+///  - ClassID &lt; PartBase  : the whole class, matches every pixel of that class including all of its body parts
+///  - ClassID &gt;= PartBase : only that body part (exact match)
+///
+/// The matching logic lives in SegmentationCommon.hlsl (ClassMatches) and must be kept in sync with <see cref="Matches"/>.
+///
+/// Note: Left/Right follow the LIP annotation convention, i.e. they refer to the left/right of the depicted PERSON, not the viewer.
+/// </summary>
+public static class BodyParts
+{
+    /// <summary>Multiplier that separates the part index from the class ID in the encoded class code</summary>
+    public const int PartBase = 1000;
+
+    /// <summary>YOLO (COCO) class ID of a person; body parts are only parsed for this class</summary>
+    public const int PersonClassId = 0;
+
+    /// <summary>Number of labels the LIP model predicts (including background)</summary>
+    public const int NumLabels = 20;
+
+    /// <summary>Largest class code that can be produced (preset validation accepts class IDs up to this value)</summary>
+    public const int MaxClassCode = (NumLabels - 1) * PartBase + PartBase - 1;
+
+    /// <summary>LIP label indices as predicted by the SCHP model</summary>
+    public const int Background = 0, Hat = 1, Hair = 2, Glove = 3, Sunglasses = 4, UpperClothes = 5, Dress = 6, Coat = 7,
+                     Socks = 8, Pants = 9, Jumpsuits = 10, Scarf = 11, Skirt = 12, Face = 13, LeftArm = 14, RightArm = 15,
+                     LeftLeg = 16, RightLeg = 17, LeftShoe = 18, RightShoe = 19;
+
+    public static readonly string[] LipLabels =
+    {
+        "Background", "Hat", "Hair", "Glove", "Sunglasses", "Upper-clothes", "Dress", "Coat", "Socks", "Pants",
+        "Jumpsuits", "Scarf", "Skirt", "Face", "Left-arm", "Right-arm", "Left-leg", "Right-leg", "Left-shoe", "Right-shoe"
+    };
+
+    /// <summary>Encode a LIP label as class code</summary>
+    public static int Encode(int part, int classId = PersonClassId) => part * PartBase + classId;
+
+    public static bool IsPartId(int classId) => classId >= PartBase;
+
+    /// <summary>LIP label of an encoded class code (0 if the code is a plain class)</summary>
+    public static int PartOf(int classCode) => classCode / PartBase;
+
+    /// <summary>YOLO class of an encoded class code</summary>
+    public static int ClassOf(int classCode) => classCode % PartBase;
+
+    /// <summary>CPU mirror of ClassMatches in SegmentationCommon.hlsl</summary>
+    public static bool Matches(int settingId, int pixelCode)
+    {
+        return settingId >= PartBase ? settingId == pixelCode : settingId == pixelCode % PartBase;
+    }
+}

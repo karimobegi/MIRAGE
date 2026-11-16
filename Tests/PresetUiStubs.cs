@@ -29,6 +29,7 @@ namespace UnityEngine
                  (inactive == FindObjectsInactive.Include || component.gameObject.activeInHierarchy))).ToArray();
         }
         public static T FindAnyObjectByType<T>() where T : Object => FindObjectsByType<T>(FindObjectsSortMode.None).FirstOrDefault();
+        public static T FindAnyObjectByType<T>(FindObjectsInactive inactive) where T : Object => FindObjectsByType<T>(inactive, FindObjectsSortMode.None).FirstOrDefault();
         public static GameObject Instantiate(GameObject prefab, Transform parent)
         {
             var clone = prefab.Factory();
@@ -69,7 +70,8 @@ namespace UnityEngine
         public T GetComponentInChildren<T>(bool inactive = false) where T : class => gameObject.GetComponentInChildren<T>(inactive);
         public T[] GetComponentsInChildren<T>(bool inactive = false) where T : class => gameObject.GetComponentsInChildren<T>(inactive);
     }
-    public class Transform : Component { public Transform parent; public readonly List<GameObject> Children = new List<GameObject>(); }
+    public class Transform : Component { public Transform parent; public readonly List<GameObject> Children = new List<GameObject>(); public int childCount => Children.Count; public void SetSiblingIndex(int index) { } }
+    public static class Mathf { public static int Min(int a, int b) => a < b ? a : b; }
     public class MonoBehaviour : Component { public bool enabled = true; }
     public class Sprite : Object { }
     public struct Color
@@ -141,6 +143,7 @@ public class DepthToggle : MonoBehaviour { }
 public class InpaintingToggle : MonoBehaviour { }
 public class ModelRunner : MonoBehaviour { public float UpdateRate = 1; public bool IsEnabled = true; public UnityEngine.Object ModelAsset; public void SetUpdateRate(float value) { UpdateRate = value; } }
 public class YOLOSegmentationRunner : ModelRunner { }
+public class PartParsingRunner : ModelRunner { }
 public class DepthEstimationRunner : ModelRunner { public bool UsesMetricDepth; }
 public class InpaintingRunner : ModelRunner { }
 public class Pipeline : MonoBehaviour { public InpaintingRunner ActiveInpaintingModel; public int SettingsChanges; public void NotifySettingsChanged() { SettingsChanges++; } }

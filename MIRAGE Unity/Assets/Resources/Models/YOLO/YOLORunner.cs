@@ -94,6 +94,14 @@ public class YOLOSegmentationRunner : SegmentationRunner
     }
 
     public override int NumObjDetected => numDetections;
+
+    /// <summary>
+    /// Size in pixels of the area of the output buffer that contains the image, i.e. without padding.
+    /// <see cref="BBoxes"/> are in pixels of the output buffer.
+    /// </summary>
+    public Vector2 OutputContentSize => ClipPadding
+        ? new Vector2(OutputWidth, OutputHeight)
+        : new Vector2(OutputWidth * (float)scaledWidth / InputWidth, OutputHeight * (float)scaledHeight / InputHeight);
     //Output Data (CPU)
     public float[] BBoxes {
         get {

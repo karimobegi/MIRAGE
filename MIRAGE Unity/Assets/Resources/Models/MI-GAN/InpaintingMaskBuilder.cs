@@ -84,7 +84,12 @@ public sealed class InpaintingMaskBuilder : IDisposable
         maskShader.SetBuffer(initBoundsKernel, "ObjectBounds", boundsBuffer);
         maskShader.Dispatch(initBoundsKernel, Mathf.CeilToInt(capacity / 64f), 1, 1);
         maskShader.SetBuffer(maskKernel, "ValidObjects", validObjects);
-        maskShader.SetBuffer(maskKernel, "YOLOMaskBuffer", yolo.OutputBuffer);
+        // Includes body parts when the part parsing stage produced a result for this frame
+        maskShader.SetBuffer(maskKernel, "YOLOMaskBuffer", yolo.ActiveOutputBuffer);
+        maskShader.SetBuffer(maskKernel, "SelectedClasses", settingsBuffer);
+        maskShader.SetInt("NumSelectedClasses", settings.Length);
+        maskShader.SetInt("UseDepthFilter", useDepthFilter ? 1 : 0);
+        maskShader.SetBuffer(maskKernel, "DepthBuffer", useDepthFilter ? depth : dummyDepth);
         maskShader.SetBuffer(maskKernel, "ObjectBounds", boundsBuffer);
         maskShader.SetTexture(maskKernel, "RawMask", RawMask);
         maskShader.Dispatch(maskKernel, Mathf.CeilToInt(MaskWidth / 8f), Mathf.CeilToInt(MaskHeight / 8f), 1);

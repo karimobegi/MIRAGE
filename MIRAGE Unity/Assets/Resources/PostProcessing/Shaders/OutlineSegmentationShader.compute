@@ -41,8 +41,8 @@ void IsEdgePixel(uint2 pos, out bool isEdge, out int edgeObject, out int edgeCla
             int2 nc = outputArray[neighborPos.y * width + neighborPos.x];
             int neighborObject = nc.x;
             
-            // If neighbor is different class or not selected, it's an edge
-            if (neighborObject != centerObject)
+            // If neighbor is a different object or not selected (e.g. another body part of the same person), it's an edge
+            if (neighborObject != centerObject || !IsClassSelected(nc.y))
             {
                 isEdge = true;
                 return;

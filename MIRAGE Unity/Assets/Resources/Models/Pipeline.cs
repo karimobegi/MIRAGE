@@ -53,6 +53,8 @@ public class Pipeline : MonoBehaviour
     public TMP_Text depthEstimationTimeText;
     public TMP_Text inpaintingTimeText;
     public TMP_Text postProcessingTimeText;
+    [Tooltip("Optional, shows the duration of the body part parsing stage")]
+    public TMP_Text partParsingTimeText;
 
     [SerializeField] private CameraInput sourceInput;
     [SerializeField] private Transform postProcessorsRoot;
@@ -60,6 +62,9 @@ public class Pipeline : MonoBehaviour
     [SerializeField] private YOLOSegmentationRunner segmentationModel;
     [SerializeField] private DepthEstimationRunner depthModel;
     [SerializeField] private InpaintingRunner inpaintingModel;
+    [Tooltip("Optional body part model (SCHP). Found automatically if the PartParsing prefab is in the scene.")]
+    [SerializeField] private PartParsingRunner partParsingModel;
+    public PartParsingRunner ActivePartParsingModel => partParsingModel;
     public InpaintingRunner ActiveInpaintingModel => inpaintingModel;
     public CameraInput ActiveSourceInput => sourceInput != null ? sourceInput : CameraInput.Instance;
     public SecondaryViewpoint[] SecondaryViewpoints => secondaryViewpoints;
@@ -106,6 +111,7 @@ public class Pipeline : MonoBehaviour
     {
         if (segmentationModel == null) segmentationModel = FindAnyObjectByType<YOLOSegmentationRunner>();
         if (depthModel == null) depthModel = FindAnyObjectByType<DepthEstimationRunner>();
+        if (partParsingModel == null) partParsingModel = FindAnyObjectByType<PartParsingRunner>();
         if (inpaintingModel == null)
         {
             var candidates = FindObjectsByType<InpaintingRunner>(FindObjectsSortMode.None)
@@ -131,6 +137,23 @@ public class Pipeline : MonoBehaviour
             enabled = false;
             return;
         }
+        // The body part model is optional: without prefab or ONNX the pipeline behaves exactly as before
+        if (partParsingModel != null)
+        {
+            if (!partParsingModel.IsPrepared)
+            {
+                // No ONNX assigned is the normal "feature off" state and already logged by the component
+                if (partParsingModel.ModelAsset != null)
+                    Debug.LogWarning("PartParsing could not start, check its Model Asset and the Console. Body parts are disabled.", partParsingModel);
+                partParsingModel = null;
+            }
+            else if (partParsingModel.OutputWidth != segmentationModel.OutputWidth || partParsingModel.OutputHeight != segmentationModel.OutputHeight)
+            {
+                Debug.LogError("PartParsing and segmentation output dimensions must match. Body parts are disabled.", partParsingModel);
+                partParsingModel = null;
+            }
+            else segmentationModel.AttachPartParsing(partParsingModel);
+        }
         postProcessingOverlay = CreateTexture(segmentationModel.OutputWidth, segmentationModel.OutputHeight, "MIRAGE effects");
         imagePostProcessingOverlay = CreateTexture(segmentationModel.ImageWidth, segmentationModel.ImageHeight, "MIRAGE image effects");
         processingFrame = CreateTexture(segmentationModel.ImageWidth, segmentationModel.ImageHeight, "MIRAGE processing frame");
@@ -154,6 +177,9 @@ public class Pipeline : MonoBehaviour
         foreach (var processor in gpuPostProcessors)
             processor.Initialize(segmentationModel, depthModel,
                 processor is ImagePostProcessor ? imagePostProcessingOverlay : postProcessingOverlay);
+        // Effects configured in the Inspector may already use body parts (the UI sets this for the effects chosen at runtime)
+        if (partParsingModel != null && gpuPostProcessors.Any(p => p.ClassSettings != null && p.ClassSettings.Any(c => BodyParts.IsPartId(c.ClassID))))
+            partParsingModel.IsEnabled = true;
 
         foreach (var viewpoint in secondaryViewpoints)
         {
@@ -224,7 +250,9 @@ public class Pipeline : MonoBehaviour
             lastConsumedFrame = frameId;
             Graphics.Blit(source.CurrentFrame, processingFrame);
             bool needCpuMetadata = ForceCpuMetadataReadback || HasActiveCpuPostProcessors();
-            segmentationModel.RequireCpuMetadataReadback = needCpuMetadata;
+            bool partsActive = partParsingModel != null && partParsingModel.enabled && partParsingModel.IsEnabled && partParsingModel.IsPrepared;
+            // Body parts crop persons by their bounding boxes, which are part of the compact CPU metadata
+            segmentationModel.RequireCpuMetadataReadback = needCpuMetadata || partsActive;
             depthModel.RequireCpuDepthReadback = needCpuMetadata;
 
             segmentationModel.SetInputFrame(frameId, capturedAt);
@@ -254,6 +282,13 @@ public class Pipeline : MonoBehaviour
                 benchmarkManager.EndIteration();
                 yield return null;
                 continue;
+            }
+            if (partsActive)
+            {
+                partParsingModel.SetInputFrame(frameId, capturedAt);
+                double partsStartedAt = Time.realtimeSinceStartupAsDouble;
+                yield return partParsingModel.RunModel(processingFrame, segmentationModel);
+                SetTiming(partParsingTimeText, "Body parts", partsStartedAt);
             }
             if (useDepth)
             {

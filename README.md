@@ -88,6 +88,8 @@ The MI-GAN runner now processes contextual crops around selected objects, preser
 
 #### Moebius quality mode
 
+**Optional body part segmentation:** to apply effects to single body parts (face, hair, clothes, arms, legs, ...) instead of whole persons, add the `PartParsing` prefab and an [SCHP](https://github.com/GoGoDuck912/Self-Correction-Human-Parsing) ONNX model to the scene. Setup and requirements are described in [Models/SCHP/README.md](Models/SCHP/README.md). The model is not shipped; without it MIRAGE works as before.
+
 An alternative `MoebiusRunner` uses the official Moebius model through a local Python process. Setup, pinned checkpoint downloads, image/mask trials, batch comparison reports, and server commands are documented in [Models/Moebius/README.md](Models/Moebius/README.md). The Unity editor menu under `MIRAGE > Inpainting` switches a selected Pipeline between MI-GAN and Moebius while preserving its settings and output UI.
 
 Moebius is a quality comparison mode. Its native diffusion sampler runs outside Unity and requires CUDA PyTorch. It has not been converted to ONNX or claimed to meet the live MI-GAN frame budget. The bridge accepts only a loopback HTTP server and validates the returned frame ID before displaying a result.

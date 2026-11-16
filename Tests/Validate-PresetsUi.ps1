@@ -8,6 +8,7 @@ $taskSources = @(
     (Join-Path $PSScriptRoot 'PresetUiStubs.cs'),
     (Join-Path $taskResources 'PostProcessing/IEffectHandler.cs'),
     (Join-Path $taskResources 'UI/Scripts/Presets/MiragePresetStore.cs'),
+    (Join-Path $taskResources 'Models/SCHP/BodyParts.cs'),
     (Join-Path $taskResources 'UI/Scripts/PipelineUIHandler.cs'),
     (Join-Path $taskResources 'UI/Scripts/ClassPanel.cs'),
     (Join-Path $taskResources 'UI/Scripts/EffectPanel.cs'),

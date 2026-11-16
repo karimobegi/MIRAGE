@@ -17,7 +17,7 @@ public class ClassPanel : MonoBehaviour
 
     public void Initialize(ClassSetting setting) {
         ClassSetting = setting;
-        if (classNameText != null) classNameText.text = setting.ClassName;
+        if (classNameText != null) classNameText.text = setting.IsBodyPart ? "Person: " + setting.ClassName : setting.ClassName;
         if (effectPanels == null) effectPanels = new List<EffectPanel>();
     }
     public void AddEffectPanel(EffectPanel effectPanel) {
