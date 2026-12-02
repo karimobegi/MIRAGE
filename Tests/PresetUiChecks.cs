@@ -69,8 +69,9 @@ public static class PresetUiChecks
     {
         public PipelineUIHandler Ui; public DepthEstimationRunner Depth; public InpaintingRunner Inpainting;
         public EffectSelectorPanel Selector; public PresetProbeHandler Removal;
+        public PoseRunner Pose; public Dictionary<EffectType, PostProcessor> BoneEffects = new Dictionary<EffectType, PostProcessor>();
     }
-    private static Fixture Setup(string directory)
+    private static Fixture Setup(string directory, bool withPose = false)
     {
         UnityEngine.Object.Registry.Clear();
         Application.persistentDataPath = directory;
@@ -80,6 +81,12 @@ public static class PresetUiChecks
         fixture.Depth = Attach("Depth", new DepthEstimationRunner { ModelAsset = new UnityEngine.Object { name = "DA3-SMALL" } });
         fixture.Inpainting = Attach("MI-GAN", new InpaintingRunner());
         Attach("Pipeline", new Pipeline { ActiveInpaintingModel = fixture.Inpainting });
+        if (withPose)
+        {
+            fixture.Pose = Attach("Pose", new PoseRunner { ModelAsset = new UnityEngine.Object { name = "yolo26n-pose" } });
+            foreach (var type in new[] { EffectType.Opacity, EffectType.GaussianBlur, EffectType.Outline, EffectType.ColorArea })
+                fixture.BoneEffects[type] = Attach(type + " processor", new PostProcessor { Type = type });
+        }
         fixture.Selector = Attach("Effect selector", new EffectSelectorPanel
         {
             EffectPanelPrefab = Asset("Effect asset", () => EffectCard(EffectType.Outline)),
@@ -119,8 +126,78 @@ public static class PresetUiChecks
         effect.RestorePreset(new MiragePresetEffect { effect = type.ToString(), minimum = minimum, maximum = maximum, rgba = new[] { color.r, color.g, color.b, color.a } });
         return effect;
     }
+    private static void CheckRegionDr()
+    {
+        var dr = new RegionDr();
+        Check(dr.IsIdentity && dr.ToEffects().Count == 0, "Untouched region must emit no effects");
+        dr.Set(1f, 0f);
+        var fullRemoval = dr.ToEffects().Single();
+        Check(fullRemoval.effect == "Opacity" && fullRemoval.rgba[3] == 0f, "Opacity DR 1 must store object opacity 0");
+        dr.Set(0.4f, 1f);
+        var effects = dr.ToEffects();
+        Check(effects.Count == 2 && effects[1].effect == "GaussianBlur" &&
+              effects[1].rgba[0] <= 30f / 255f + 1e-6f && effects[1].rgba[1] <= 16f / 255f + 1e-6f, "Blur must stay within the preset limits");
+        var restored = new RegionDr();
+        restored.Load(effects);
+        Check(restored.Opacity == 0.4f && restored.Blur == 1f, "Region DR did not survive a preset round trip");
+        restored.Set(0.37f, 0.62f);
+        var again = new RegionDr();
+        again.Load(restored.ToEffects());
+        Check(again.Opacity == restored.Opacity && again.Blur == restored.Blur, "Fractional region DR did not round-trip");
+        restored.SetOutline(250f);
+        Check(restored.OutlinePx == 50, "Outline must be capped at 50 px");
+        restored.SetOutline(30f);
+        var outlined = restored.ToEffects().Single(e => e.effect == "Outline");
+        Check(outlined.width == 30f && outlined.rgba.All(v => v == 1f), "Outline effect must be white and store its width in pixels");
+        again.Load(restored.ToEffects());
+        Check(again.OutlinePx == 30, "Outline width did not round-trip");
+        var none = new RegionDr();
+        none.SetOutline(0f);
+        Check(none.IsIdentity && none.ToEffects().Count == 0, "Outline 0 must emit no effect");
+        var preset = new MiragePreset { schemaVersion = MiragePreset.CurrentVersion, name = "r", depthUnits = "relative", layers = new List<MiragePresetLayer>(), runners = new List<MiragePresetRunner>(),
+            classes = new List<MiragePresetClass> { new MiragePresetClass { classIds = BodyParts.Regions.Single(r => r.Name == "Legs").Parts.Select(p => BodyParts.Encode(p)).ToArray(), effects = restored.ToEffects() } } };
+        Check(MiragePresetStore.Validate(preset, out string error), "Region preset rejected by validator: " + error);
+    }
+
+    /// <summary>Bone-gradient card: UI state -> pose runner, effect processors, inpainting; preset round trip; scene without pose model</summary>
+    private static void CheckBoneCard(string directory)
+    {
+        Fixture fixture = Setup(directory, true);
+        var bonesSetting = fixture.Ui.ClassSettings.Single(setting => setting.IsBoneCard);
+        Check(!bonesSetting.IsBodyPart, "The bone card must not be treated as a body part");
+        fixture.Ui.ToggleClass(true, bonesSetting);
+        var card = Cards(fixture.Ui).Single();
+        Check(card.BoneDr != null && card.Dr == null, "The bone card must edit bone DR");
+        card.BoneDr.Bones[Skeleton.Belly].Set(1f, 0.5f);
+        card.BoneDr.Bones[Skeleton.Head].SetOutline(10f);
+        card.BoneDr.SetFade(0.5f);
+        Check(fixture.Ui.ApplyChanges(), fixture.Ui.LastPresetError);
+        Check(fixture.Pose.IsEnabled && fixture.Pose.Fade == 0.5f && fixture.Pose.Values[Skeleton.Belly].Opacity == 1f &&
+              Math.Abs(fixture.Pose.Values[Skeleton.Belly].Blur - 0.5f) < 1e-5f && fixture.Pose.Values[Skeleton.Head].Outline == 10f, "Bone DR did not reach the pose model");
+        Check(fixture.BoneEffects[EffectType.Opacity].BoneDrRequested && fixture.BoneEffects[EffectType.GaussianBlur].BoneDrRequested &&
+              fixture.BoneEffects[EffectType.Outline].BoneDrRequested && fixture.BoneEffects[EffectType.Outline].BoneOutlinePx == 10f &&
+              !fixture.BoneEffects[EffectType.ColorArea].BoneDrRequested, "Effects did not get the bone field");
+        Check(fixture.Removal.Values.Any(setting => setting.ClassID == BodyParts.PersonClassId) && fixture.Inpainting.IsEnabled, "Bone opacity must inpaint whole persons");
+        Check(fixture.Ui.SavePreset("Bones example"), fixture.Ui.LastPresetError);
+        fixture.Ui.ToggleClass(false, bonesSetting);
+        Check(Cards(fixture.Ui).Count == 0, "Bone card was not removed");
+        Check(fixture.Ui.LoadPreset("Bones example"), fixture.Ui.LastPresetError);
+        var restored = Cards(fixture.Ui).Single();
+        Check(restored.BoneDr != null && restored.BoneDr.Fade == 0.5f && restored.BoneDr.Bones[Skeleton.Belly].Opacity == 1f &&
+              restored.BoneDr.Bones[Skeleton.Head].OutlinePx == 10 && restored.BoneDr.Bones[Skeleton.Chest].IsIdentity, "Bone card did not restore");
+        Check(fixture.Ui.LoadPreset("Outline people"), fixture.Ui.LastPresetError);
+        Check(!fixture.Pose.IsEnabled && !fixture.BoneEffects[EffectType.Opacity].BoneDrRequested &&
+              !fixture.Removal.Values.Any(setting => setting.ClassID == BodyParts.PersonClassId), "Bone DR stayed active after loading a preset without bones");
+        // Without the pose model the bone preset is rejected and nothing changes
+        Fixture noPose = Setup(directory);
+        var before = Cards(noPose.Ui).ToList();
+        Check(!noPose.Ui.ClassSettings.Any(setting => setting.IsBoneCard), "Bone card offered without the pose model");
+        Check(!noPose.Ui.LoadPreset("Bones example") && noPose.Ui.LastPresetError.Contains("pose model") && Cards(noPose.Ui).SequenceEqual(before), "Bone preset not rejected without the pose model");
+    }
+
     public static string Run()
     {
+        CheckRegionDr();
         string directory = Path.Combine(Path.GetTempPath(), "mirage-preset-ui-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try
@@ -190,7 +267,8 @@ public static class PresetUiChecks
             File.WriteAllText(Path.Combine(unavailable, "MIRAGE", "Presets"), "blocked folder");
             Fixture fallback = Setup(unavailable);
             Check(fallback.Ui.GetPresetNames().Length == 3 && fallback.Ui.LoadPreset("Outline people"), "Unwritable storage prevented the built-in first-run example");
-            return "PASS: actual preset UI lifecycle, starter/read-only fallback, card/control restoration, typed opacity dependency, Start callbacks, last session, ESC visibility, and invalid-load/unit/model rejection.";
+            CheckBoneCard(Path.Combine(directory, "bones"));
+            return "PASS: actual preset UI lifecycle, bone-gradient card (apply, presets, scene without pose model), starter/read-only fallback, card/control restoration, typed opacity dependency, Start callbacks, last session, ESC visibility, and invalid-load/unit/model rejection.";
         }
         finally { Directory.Delete(directory, true); }
     }

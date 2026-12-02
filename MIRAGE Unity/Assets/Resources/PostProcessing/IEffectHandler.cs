@@ -85,6 +85,9 @@ public class PostProcessorSetting : EffectSetting
     [JsonConverter(typeof(ColorJsonConverter))]
     public Color color = Color.white;// { get; set; }
 
+    /// <summary>Optional effect width in pixels (Outline: thickness outside of the region, 0 = the fixed thin edge of earlier versions)</summary>
+    public float Width = 0;
+
     public PostProcessorSetting(int id, Color color, float min = 0, float max = 0)
     {
         ClassID = id;
@@ -95,7 +98,7 @@ public class PostProcessorSetting : EffectSetting
 
     public PostProcessorSettingStruct ToStruct()
     {
-        return new PostProcessorSettingStruct(ClassID, color, MinRange, MaxRange);
+        return new PostProcessorSettingStruct(ClassID, color, MinRange, MaxRange, Width);
     }
 }
 
@@ -106,13 +109,16 @@ public struct PostProcessorSettingStruct {
     public float MaxRange;
     [JsonConverter(typeof(ColorJsonConverter))]
     public Color color;
+    /// <summary>Must stay the last field: mirrors ClassSettings in SegmentationCommon.hlsl and the buffer stride in PostProcessor</summary>
+    public float Width;
 
-    public PostProcessorSettingStruct(int id, Color color, float min = 0, float max = 0)
+    public PostProcessorSettingStruct(int id, Color color, float min = 0, float max = 0, float width = 0)
     {
         ClassID = id;
         this.color = color;
         MinRange = min;
         MaxRange = max;
+        Width = width;
     }
 }
 

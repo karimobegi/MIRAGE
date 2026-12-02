@@ -43,6 +43,46 @@ public static class BodyParts
         "Jumpsuits", "Scarf", "Skirt", "Face", "Left-arm", "Right-arm", "Left-leg", "Right-leg", "Left-shoe", "Right-shoe"
     };
 
+    /// <summary>Label map of the SCHP LIP model: label of the model -> LIP label (identity)</summary>
+    public static readonly int[] LipToLip = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 };
+
+    /// <summary>
+    /// Label map of the SegFormer ATR model (Background, Hat, Hair, Sunglasses, Upper-clothes, Skirt, Pants, Dress, Belt,
+    /// Left-shoe, Right-shoe, Face, Left-leg, Right-leg, Left-arm, Right-arm, Bag, Scarf): label of the model -> LIP label.
+    /// Belt and Bag have no LIP equivalent and stay plain person pixels. Glove, Socks, Coat and Jumpsuits are never predicted.
+    /// </summary>
+    public static readonly int[] AtrToLip = { 0, Hat, Hair, Sunglasses, UpperClothes, Skirt, Pants, Dress, 0, LeftShoe, RightShoe, Face, LeftLeg, RightLeg, LeftArm, RightArm, 0, Scarf };
+
+    /// <summary>A UI region: a named group of LIP labels. Regions without labels are not predictable by the parsing models.</summary>
+    public sealed class Region
+    {
+        public readonly string Name;
+        public readonly int[] Parts;
+        public Region(string name, params int[] parts) { Name = name; Parts = parts; }
+    }
+
+    /// <summary>
+    /// The 10 body regions of Rixen et al., "Exploring Augmented Visual Alterations in Interpersonal Communication" (CHI '21):
+    /// 5 skin areas (Head, Neck, Arms, Hands, Legs) and 5 non-skin areas (Glasses, Shirt, Shoes, Shorts, Watch).
+    /// Neck, Hands and Watch have no label in LIP (SCHP) or ATR (SegFormer): the neck is predicted as Face (or background),
+    /// hands as part of the arms, a watch as arm. They are kept here, without labels, so the mapping to the paper stays
+    /// explicit; the UI hides them. Glasses only covers Sunglasses (the model does not detect clear glasses reliably).
+    /// Labels not listed (Glove, Scarf) are not part of any region.
+    /// </summary>
+    public static readonly Region[] Regions =
+    {
+        new Region("Head", Face, Hair, Hat),
+        new Region("Neck"),
+        new Region("Arms", LeftArm, RightArm),
+        new Region("Hands"),
+        new Region("Legs", LeftLeg, RightLeg),
+        new Region("Glasses", Sunglasses),
+        new Region("Shirt", UpperClothes, Coat, Dress, Jumpsuits),
+        new Region("Shoes", LeftShoe, RightShoe, Socks),
+        new Region("Shorts", Pants, Skirt),
+        new Region("Watch"),
+    };
+
     /// <summary>Encode a LIP label as class code</summary>
     public static int Encode(int part, int classId = PersonClassId) => part * PartBase + classId;
 

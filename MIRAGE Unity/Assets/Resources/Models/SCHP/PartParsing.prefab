@@ -46,15 +46,16 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   IsEnabled: 0
   ModelAsset: {fileID: 0}
-  UpdateRate: 0.5
+  UpdateRate: 1
   MaxObjects: 256
   OutputImage: {fileID: 0}
   ImageWidth: 1280
   ImageHeight: 720
-  InputWidth: 473
-  InputHeight: 473
+  InputWidth: 0
+  InputHeight: 0
   OutputWidth: 640
   OutputHeight: 360
-  MaxPersons: 4
+  Profile: 0
+  MaxPersons: 2
   MinPersonHeight: 48
   CropMargin: 1.1

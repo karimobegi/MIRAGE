@@ -2434,7 +2434,7 @@ VideoPlayer:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 91498959}
   m_Enabled: 1
-  m_VideoClip: {fileID: 32900000, guid: fc362ccbf52bad34182e2a4579527895, type: 3}
+  m_VideoClip: {fileID: 32900000, guid: 15eb038b5e643e740b6607455177a396, type: 3}
   m_TargetCameraAlpha: 1
   m_TargetCamera3DLayout: 0
   m_TargetCamera: {fileID: 0}
@@ -2458,7 +2458,7 @@ VideoPlayer:
   m_ControlledAudioTrackCount: 1
   m_PlayOnAwake: 1
   m_SkipOnDrop: 1
-  m_Looping: 0
+  m_Looping: 1
   m_WaitForFirstFrame: 1
   m_FrameReadyEventEnabled: 0
   m_VideoShaders: []
@@ -2530,6 +2530,7 @@ Transform:
   - {fileID: 222406748}
   - {fileID: 1890208710}
   - {fileID: 221334423}
+  - {fileID: 1745203312}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &362298565
@@ -3847,6 +3848,72 @@ Transform:
   m_CorrespondingSourceObject: {fileID: 8978419194418124184, guid: 4ffc797f9536ffc42abd599f1a4196ce, type: 3}
   m_PrefabInstance: {fileID: 2857430231840263956}
   m_PrefabAsset: {fileID: 0}
+--- !u!1001 &1745203311
+PrefabInstance:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Modification:
+    serializedVersion: 3
+    m_TransformParent: {fileID: 352657130}
+    m_Modifications:
+    - target: {fileID: 7402159886301447101, guid: 7bac9cab5fd6421c9a4e3590b3deb00b, type: 3}
+      propertyPath: m_Name
+      value: PoseEstimation
+      objectReference: {fileID: 0}
+    - target: {fileID: 7402159886301447102, guid: 7bac9cab5fd6421c9a4e3590b3deb00b, type: 3}
+      propertyPath: m_LocalPosition.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7402159886301447102, guid: 7bac9cab5fd6421c9a4e3590b3deb00b, type: 3}
+      propertyPath: m_LocalPosition.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7402159886301447102, guid: 7bac9cab5fd6421c9a4e3590b3deb00b, type: 3}
+      propertyPath: m_LocalPosition.z
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7402159886301447102, guid: 7bac9cab5fd6421c9a4e3590b3deb00b, type: 3}
+      propertyPath: m_LocalRotation.w
+      value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 7402159886301447102, guid: 7bac9cab5fd6421c9a4e3590b3deb00b, type: 3}
+      propertyPath: m_LocalRotation.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7402159886301447102, guid: 7bac9cab5fd6421c9a4e3590b3deb00b, type: 3}
+      propertyPath: m_LocalRotation.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7402159886301447102, guid: 7bac9cab5fd6421c9a4e3590b3deb00b, type: 3}
+      propertyPath: m_LocalRotation.z
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7402159886301447102, guid: 7bac9cab5fd6421c9a4e3590b3deb00b, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7402159886301447102, guid: 7bac9cab5fd6421c9a4e3590b3deb00b, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7402159886301447102, guid: 7bac9cab5fd6421c9a4e3590b3deb00b, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.z
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7402159886301447103, guid: 7bac9cab5fd6421c9a4e3590b3deb00b, type: 3}
+      propertyPath: ModelAsset
+      value: 
+      objectReference: {fileID: 5022602860645237092, guid: 9b98e6a110a145a89cf9cb101b6b503a, type: 3}
+    m_RemovedComponents: []
+    m_RemovedGameObjects: []
+    m_AddedGameObjects: []
+    m_AddedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: 7bac9cab5fd6421c9a4e3590b3deb00b, type: 3}
+--- !u!4 &1745203312 stripped
+Transform:
+  m_CorrespondingSourceObject: {fileID: 7402159886301447102, guid: 7bac9cab5fd6421c9a4e3590b3deb00b, type: 3}
+  m_PrefabInstance: {fileID: 1745203311}
+  m_PrefabAsset: {fileID: 0}
 --- !u!114 &1813419643 stripped
 MonoBehaviour:
   m_CorrespondingSourceObject: {fileID: 4468182742375323551, guid: b6d05cc60869cb74baa41bc16c6ddc11, type: 3}
@@ -3927,6 +3994,7 @@ MonoBehaviour:
   inpaintingTimeText: {fileID: 684729455}
   postProcessingTimeText: {fileID: 1165336078}
   partParsingTimeText: {fileID: 0}
+  poseTimeText: {fileID: 0}
   sourceInput: {fileID: 0}
   postProcessorsRoot: {fileID: 0}
   secondaryViewpoints: []
@@ -3934,6 +4002,7 @@ MonoBehaviour:
   depthModel: {fileID: 0}
   inpaintingModel: {fileID: 0}
   partParsingModel: {fileID: 0}
+  poseModel: {fileID: 0}
 --- !u!4 &1891121882
 Transform:
   m_ObjectHideFlags: 0

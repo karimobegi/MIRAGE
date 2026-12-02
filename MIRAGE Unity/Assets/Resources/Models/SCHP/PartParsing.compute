@@ -1,11 +1,13 @@
 #pragma kernel CropInput
 #pragma kernel CopyInstances
 #pragma kernel Composite
+#pragma kernel TemporalVote
+#pragma kernel ClearHistory
 
 // Helper shaders for the SCHP body part parsing model (see PartParsingRunner.cs)
 //
 // CropInput:     cuts one square crop per detected person out of the camera frame, converts it to the model input format
-//                (BGR, mean/std normalised, NCHW, black padding outside of the frame) and writes it into the input tensor.
+//                (BGR or RGB, mean/std normalised, NCHW, black padding outside of the frame) and writes it into the input tensor.
 // CopyInstances: starts the refined buffer as a copy of the YOLO instance buffer
 // Composite:     writes the predicted body part of each pixel into the refined buffer
 //                (int2: x = object index, y = class code, see BodyParts.cs for the encoding)
@@ -20,13 +22,13 @@ Texture2D<float4> Frame;
 SamplerState sampler_linear_clamp;
 
 StructuredBuffer<float4> CropParams;     // per slot: (u0, v0, du, dv) of the crop in top-down UV coordinates of the frame
-RWStructuredBuffer<float> InputTensor;   // N x 3 x CropSize x CropSize, channel order B, G, R
+RWStructuredBuffer<float> InputTensor;   // N x 3 x CropSize x CropSize, channel order given by BgrOrder
 uint CropSize;
 int InputIsLinear;                       // 1 if sampling the frame returns linear light (Linear color space project)
 
-// SCHP normalisation (BGR order, input range 0-1)
-static const float3 Mean = float3(0.406, 0.456, 0.485);
-static const float3 Std  = float3(0.225, 0.224, 0.229);
+int BgrOrder;                            // 1: channels are B, G, R (SCHP), 0: R, G, B (SegFormer)
+float3 Mean;                             // normalisation of the model (input range 0-1), in the channel order of the model
+float3 Std;
 
 float3 LinearToSRGB(float3 color)
 {
@@ -44,17 +46,17 @@ void CropInput(uint3 id : SV_DispatchThreadID)
     float4 p = CropParams[slot];
     float2 uv = p.xy + (float2(id.xy) + 0.5) / CropSize * p.zw;
 
-    float3 bgr = float3(0, 0, 0); // zero padding, same as the original SCHP preprocessing (affine warp with constant border)
+    float3 channels = float3(0, 0, 0); // zero padding, same as the original SCHP preprocessing (affine warp with constant border)
     if (all(uv >= 0.0) && all(uv <= 1.0))
     {
         float3 rgb = Frame.SampleLevel(sampler_linear_clamp, float2(uv.x, 1.0 - uv.y), 0).rgb;
         // The model was trained on ordinary sRGB images
         if (InputIsLinear != 0)
             rgb = LinearToSRGB(rgb);
-        bgr = rgb.bgr;
+        channels = BgrOrder != 0 ? rgb.bgr : rgb;
     }
 
-    float3 n = (bgr - Mean) / Std;
+    float3 n = (channels - Mean) / Std;
     uint plane = CropSize * CropSize;
     uint idx = slot * 3 * plane + id.y * CropSize + id.x;
     InputTensor[idx] = n.x;
@@ -77,6 +79,7 @@ void CopyInstances(uint3 id : SV_DispatchThreadID)
 // ---------------------------------------------------------------- Composite
 StructuredBuffer<int> Labels;            // N x CropSize x CropSize, LIP label per crop pixel
 StructuredBuffer<int> ObjectSlot;        // object index -> crop slot, -1 if the object has no parsed crop
+StructuredBuffer<int> LabelMap;          // label of the model -> LIP label (the body part IDs, see BodyParts.cs)
 float ContentWidth;                      // size in pixels of the area of the buffer that contains the image (without padding)
 float ContentHeight;
 int PersonClass;
@@ -103,7 +106,57 @@ void Composite(uint3 id : SV_DispatchThreadID)
     if (any(pos < 0) || any(pos >= int(CropSize)))
         return;
 
-    int label = Labels[slot * CropSize * CropSize + pos.y * CropSize + pos.x];
-    if (label > 0) // 0 = background -> pixel stays a plain person pixel
+    int label = LabelMap[Labels[slot * CropSize * CropSize + pos.y * CropSize + pos.x]];
+    if (label > 0) // 0 = background (or a label without body part) -> pixel stays a plain person pixel
         Segmentation[index] = int2(c.x, label * PART_BASE + c.y);
+}
+
+// ---------------------------------------------------------------- Temporal stabilisation
+// The model predicts every frame on its own, so pixels near the border of two body parts flip between labels from frame to frame.
+// An effect that removes or hides a region (e.g. opacity 1) shows this as flicker. TemporalVote replaces Composite when enabled:
+// the label of a pixel is the majority of the labels of the last three frames, i.e. a single deviating frame is ignored and a real
+// change shows up one frame later. Pixels without two frames of history (just became person pixels, or after ClearHistory)
+// use the current label directly, so the leading edge of a moving person does not lag.
+RWStructuredBuffer<uint> History;        // per pixel: label of the previous frame | label of the frame before << 8, HISTORY_NONE if unknown
+#define HISTORY_NONE 0xFFu
+
+[numthreads(64, 1, 1)]
+void ClearHistory(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= Width * Height)
+        return;
+    History[id.x] = 0xFFFFu;
+}
+
+[numthreads(8, 8, 1)]
+void TemporalVote(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= Width || id.y >= Height)
+        return;
+
+    uint index = id.y * Width + id.x;
+    int2 c = Segmentation[index];
+    uint old = History[index];
+    uint previous = old & 0xFFu;
+    uint beforePrevious = (old >> 8) & 0xFFu;
+
+    // Not a parsed person pixel: no history
+    int slot = c.x < 0 || c.y != PersonClass ? -1 : ObjectSlot[c.x];
+    float4 p = slot >= 0 ? CropParams[slot] : float4(0, 0, 1, 1);
+    float2 uv = (float2(id.xy) + 0.5) / float2(ContentWidth, ContentHeight);
+    int2 pos = int2(floor((uv - p.xy) / p.zw * CropSize));
+    if (slot < 0 || any(pos < 0) || any(pos >= int(CropSize)))
+    {
+        History[index] = 0xFFFFu;
+        return;
+    }
+
+    uint raw = (uint)LabelMap[Labels[slot * CropSize * CropSize + pos.y * CropSize + pos.x]];
+    uint label = raw;
+    if (previous != HISTORY_NONE && beforePrevious != HISTORY_NONE && raw != previous && raw != beforePrevious)
+        label = previous; // all three differ -> stay with the latest, two equal old labels outvote the new one
+    History[index] = raw | (previous << 8);
+
+    if (label > 0)
+        Segmentation[index] = int2(c.x, (int)label * PART_BASE + c.y);
 }

@@ -36,7 +36,8 @@ public class StudyManager : MonoBehaviour
     }
 
 
-    public void LogSettings(Dictionary<EffectType, List<EffectSetting>> effectSettings, List<Toggle> LayerSettings) {
+    /// <param name="bones">Applied bone-gradient DR (pose model), null if none</param>
+    public void LogSettings(Dictionary<EffectType, List<EffectSetting>> effectSettings, List<Toggle> LayerSettings, MiragePresetBones bones = null) {
         if(!EnableLogging) return;
         try {
         
@@ -56,6 +57,7 @@ public class StudyManager : MonoBehaviour
             layersObject[layer.gameObject.name] = layer.isOn;
         }
         combinedSettings["layers"] = layersObject;
+        if (bones != null) combinedSettings["bones"] = JObject.Parse(JsonConvert.SerializeObject(bones));
 
         // Create model runners object
         var runnersObject = new JObject();

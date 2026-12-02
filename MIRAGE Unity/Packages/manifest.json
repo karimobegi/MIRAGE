@@ -2,6 +2,8 @@
   "dependencies": {
     "com.github-glitchenzo.nugetforunity": "https://github.com/GlitchEnzo/NuGetForUnity.git?path=/src/NuGetForUnity",
     "com.judahperez.hsvcolorpicker": "3.3.0",
+    "com.meta.xr.mrutilitykit": "207.0.1",
+    "com.meta.xr.sdk.core": "207.0.1",
     "com.unity.2d.sprite": "1.0.0",
     "com.unity.ai.inference": "2.6.1",
     "com.unity.collab-proxy": "2.8.2",
@@ -19,8 +21,7 @@
     "com.unity.uiextensions": "2.3.3-pre.1",
     "com.unity.visualscripting": "1.9.7",
     "com.unity.xr.interaction.toolkit": "3.2.1",
-    "com.unity.xr.oculus": "4.5.1",
-    "com.unity.xr.openxr": "1.15.1",
+    "com.unity.xr.openxr": "1.17.1",
     "com.varjo.xr": "https://github.com/varjocom/VarjoUnityXRPlugin.git",
     "com.unity.modules.accessibility": "1.0.0",
     "com.unity.modules.ai": "1.0.0",
@@ -56,6 +57,13 @@
     "com.unity.modules.xr": "1.0.0"
   },
   "scopedRegistries": [
+    {
+      "name": "Meta XR",
+      "url": "https://npm.developer.oculus.com",
+      "scopes": [
+        "com.meta.xr"
+      ]
+    },
     {
       "name": "package.openupm.com",
       "url": "https://package.openupm.com",

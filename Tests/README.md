@@ -11,6 +11,7 @@ pwsh -NoProfile -File Tests/Validate-Logging.ps1
 pwsh -NoProfile -File Tests/Validate-Presets.ps1
 pwsh -NoProfile -File Tests/Validate-PresetsUi.ps1
 pwsh -NoProfile -File Tests/Validate-Usability.ps1
+pwsh -NoProfile -File Tests/Validate-BoneDr.ps1
 ```
 
 `Validate-Shaders.ps1` compiles every actual compute-shader kernel under `Assets/Resources` with Windows D3DCompiler (`cs_5_0`) and, when the Windows SDK DirectX Shader Compiler (`dxc.exe`) is installed, also compiles every kernel under HLSL 2021 (`cs_6_0` and `cs_6_6`) for Unity 6.6 / 6.7 DXC shader builds. It expands quoted local HLSL includes and reports compiler diagnostics. It requires Windows and `d3dcompiler_47.dll`; it does not dispatch GPU kernels or validate Unity bindings.
@@ -31,7 +32,9 @@ The custom MI-GAN crop shader and Moebius readback bridge bypass `ToTensor`, so 
 
 `Validate-Logging.ps1` compiles the actual plain .NET session writer against Newtonsoft.Json and exercises real files and ZIPs: concurrent producers, bounded queues, rate suppression, rotation, owned-session retention, active-session locks, path redaction, shutdown, and storage failures. It does not exercise Unity's native log callback delivery.
 
-`Validate-Presets.ps1` exercises the actual preset store, validation, atomic overwrite, last-session files, and storage failures. `Validate-PresetsUi.ps1` compiles the actual UI/preset code against explicit managed Unity seams and checks reconstruction, packed filter controls, lifecycle callbacks, automatic restore, and rejection of incompatible depth units/models before changing visible state.
+`Validate-Presets.ps1` exercises the actual preset store, validation, atomic overwrite, last-session files, and storage failures. `Validate-PresetsUi.ps1` compiles the actual UI/preset code against explicit managed Unity seams and checks reconstruction, packed filter controls, lifecycle callbacks, automatic restore, and rejection of incompatible depth units/models before changing visible state, including the bone-gradient card (apply to pose model/effects/inpainting, preset round trip, rejection without the pose model).
+
+`Validate-BoneDr.ps1` runs `BoneDrChecks.cs` against the CPU reference of `BoneDrField.compute` (`Skeleton.Evaluate`): the head-0/belly-1/legs-0 profile, no step above 0.1 DR between adjacent pixels (also with random bone values), constant DR preserved, fade, hidden hips, One Euro filter, tracking, pose-to-person assignment and bone presets. In Unity, **MIRAGE > Validate > Bone DR GPU and pose model check** compares the GPU kernel with that reference and the Unity pose graph with onnxruntime (`Models/Pose/check_pose_onnx.py`) on `Assets/Resources/Videos/test.jpg`.
 
 `Validate-Usability.ps1` compiles the actual desktop operator panel, startup checks, source controls, diagnostics adapter, and release-preparation menu against managed Unity seams. It also runs the pipeline regressions, including applying effects to a paused input and discarding a result whose settings changed in flight. Checks cover file-URI escaping, preserving the active source after a failed selection, decoder errors, paused-video health, setup remedies, and the native Windows file-dialog structure layout. It does not open the native dialog, render the GUI, verify the platform's video codecs, or execute a player build.
 

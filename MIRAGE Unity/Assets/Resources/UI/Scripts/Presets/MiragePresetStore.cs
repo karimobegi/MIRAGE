@@ -19,6 +19,30 @@ public sealed class MiragePreset
     public bool inpaintingEnabled;
     public string depthUnits;
     public string depthModel;
+    /// <summary>Optional bone-gradient DR (pose model); absent in older presets</summary>
+    public MiragePresetBones bones;
+}
+
+/// <summary>Bone-gradient DR: DR per bone (see Skeleton.BoneNames) with smooth gradients between the bones (see Skeleton)</summary>
+[Serializable]
+public sealed class MiragePresetBones
+{
+    /// <summary>Part of each half bone used for the gradient into the neighbouring bones (0.1-1, 1 = from bone centre to bone centre)</summary>
+    public float fade;
+    /// <summary>Bones with DR; bones not listed have no DR</summary>
+    public List<MiragePresetBone> items;
+}
+
+[Serializable]
+public sealed class MiragePresetBone
+{
+    public string bone;
+    /// <summary>0 = no DR, 1 = bone removed (inpainting shows)</summary>
+    public float opacity;
+    /// <summary>0 = no blur, 1 = strongest blur</summary>
+    public float blur;
+    /// <summary>Outline thickness in pixels</summary>
+    public float outline;
 }
 
 [Serializable]
@@ -35,6 +59,8 @@ public sealed class MiragePresetEffect
     public float minimum;
     public float maximum;
     public float[] rgba;
+    /// <summary>Optional effect width in pixels (Outline thickness), 0 = effect default; absent in older presets</summary>
+    public float width;
 }
 
 [Serializable]
@@ -166,7 +192,8 @@ public sealed class MiragePresetStore
                 effectCount++;
                 if (effect == null || !Effects.Contains(effect.effect) || !Finite(effect.minimum) || !Finite(effect.maximum) ||
                     effect.minimum < 0 || effect.maximum > 100 || effect.minimum > effect.maximum || effect.rgba == null ||
-                    effect.rgba.Length != 4 || effect.rgba.Any(v => !Finite(v) || v < 0 || v > 1))
+                    effect.rgba.Length != 4 || effect.rgba.Any(v => !Finite(v) || v < 0 || v > 1) ||
+                    !Finite(effect.width) || effect.width < 0 || effect.width > 100)
                     return Invalid("The preset contains an unknown effect or an invalid range/color value.", out error);
                 if (effect.effect == "GaussianBlur" && (effect.rgba[0] > 30f / 255f + 0.000001f || effect.rgba[1] > 16f / 255f + 0.000001f))
                     return Invalid("Gaussian blur radius or sigma exceeds the supported limits.", out error);
@@ -176,6 +203,19 @@ public sealed class MiragePresetStore
             }
         }
         if (effectCount > 512) return Invalid("The preset contains too many effects.", out error);
+        if (preset.bones != null)
+        {
+            var bones = preset.bones;
+            if (!Finite(bones.fade) || bones.fade < Skeleton.MinFade || bones.fade > Skeleton.MaxFade || bones.items == null ||
+                bones.items.Count > Skeleton.BoneCount)
+                return Invalid("The preset contains invalid bone gradient settings.", out error);
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var bone in bones.items)
+                if (bone == null || Skeleton.BoneIndex(bone.bone) < 0 || !names.Add(bone.bone) ||
+                    !Finite(bone.opacity) || bone.opacity < 0 || bone.opacity > 1 || !Finite(bone.blur) || bone.blur < 0 || bone.blur > 1 ||
+                    !Finite(bone.outline) || bone.outline < 0 || bone.outline > 100)
+                    return Invalid("The preset contains an unknown bone or an invalid bone DR value.", out error);
+        }
         var layers = new HashSet<string>(StringComparer.Ordinal);
         foreach (var layer in preset.layers)
             if (layer == null || string.IsNullOrWhiteSpace(layer.name) || layer.name.Length > 128 || !layers.Add(layer.name))

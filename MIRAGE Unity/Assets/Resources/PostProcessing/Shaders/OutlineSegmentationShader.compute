@@ -1,12 +1,74 @@
 #pragma kernel CSMain
+#pragma kernel WidthMap
+#pragma kernel Search
 
 #include "SegmentationCommon.hlsl"
 
+// Two outline modes, selected per setting by its width (PostProcessorSetting.Width):
+//  - width == 0: the original thin edge drawn on the inside of the selected area (CSMain, IsEdgePixel)
+//  - width  > 0: an outline of that many pixels drawn OUTSIDE of the selected area, with exact (Euclidean) distance.
+//    PostProcessor runs WidthMap and Search before CSMain; CSMain finishes the vertical part of the distance search.
+//    The search only looks searchRadius (= largest width of all settings) pixels far.
+
 RWTexture2D<float4> Result;
 StructuredBuffer<int2> outputArray;
+RWStructuredBuffer<float> widthMap;   // width of the setting of each pixel's own class, 0 = not part of a thick outline region
+RWStructuredBuffer<int> rowDistance;  // signed x offset to the nearest pixel with widthMap > 0 in the same row, NO_HIT if none
+int searchRadius;
 int width;
 int height;
 bool flipY;
+
+#define NO_HIT 0x7fffffff
+
+// Thick outline width of a pixel and the colour to draw it with: from the setting of its class and/or the bone-gradient DR field
+// (the wider outline wins). Bone outlines are white (RegionDr.OutlineColor); their width follows the field, so they taper smoothly.
+float OutlineWidth(int index, int2 c, out float4 color)
+{
+    color = float4(0, 0, 0, 0);
+    float w = 0;
+    if (c.x < 0) return 0;
+    int setting = FindSettingIndex(c.y, ReadObjectDepth(c.x));
+    [branch] if (setting >= 0)
+    {
+        w = selectedClasses[setting].width;
+        color = selectedClasses[setting].color;
+    }
+    [branch] if (IsBoneDrPixel(c.x, c.y))
+    {
+        float boneWidth = ReadBoneDr(index).z;
+        if (boneWidth >= BONE_MIN_OUTLINE_PX && boneWidth > w)
+        {
+            w = boneWidth;
+            color = float4(1, 1, 1, saturate(boneWidth / BONE_OUTLINE_FADE_PX));
+        }
+    }
+    return w;
+}
+
+[numthreads(8,8,1)]
+void WidthMap (uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)width || id.y >= (uint)height) return;
+    int index = id.y * width + id.x;
+    float4 unused;
+    widthMap[index] = OutlineWidth(index, outputArray[index], unused);
+}
+
+[numthreads(8,8,1)]
+void Search (uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)width || id.y >= (uint)height) return;
+    int row = id.y * width;
+    int x = (int)id.x;
+    int best = NO_HIT;
+    for (int d = 0; d <= searchRadius; d++)
+    {
+        if (x - d >= 0 && widthMap[row + x - d] > 0) { best = -d; break; }
+        if (x + d < width && widthMap[row + x + d] > 0) { best = d; break; }
+    }
+    rowDistance[row + x] = best;
+}
 
 // Check if any neighbor pixel belongs to a different class
 void IsEdgePixel(uint2 pos, out bool isEdge, out int edgeObject, out int edgeClass)
@@ -81,7 +143,43 @@ void CSMain (uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= (uint)width || id.y >= (uint)height) return;
     int2 coord = int2(id.x, height - 1 - id.y);
-    
+
+    int ownIndex = id.y * width + id.x;
+    float4 ownColor;
+    float ownWidth = OutlineWidth(ownIndex, outputArray[ownIndex], ownColor);
+    if (ownWidth > 0) return; // inside of a thick outline region: the outline is drawn outside only
+
+    if (searchRadius > 0)
+    {
+        // Vertical part of the exact distance transform: nearest region pixel over all rows within the radius
+        int x = (int)id.x, y = (int)id.y;
+        int best = NO_HIT;
+        int2 nearest = int2(0, 0);
+        for (int dy = 0; dy <= searchRadius && dy * dy < best; dy++)
+        {
+            for (int s = 0; s < 2; s++)
+            {
+                int yy = s == 0 ? y + dy : y - dy;
+                if ((s == 1 && dy == 0) || yy < 0 || yy >= height) continue;
+                int h = rowDistance[yy * width + x];
+                if (h == NO_HIT) continue;
+                int d2 = dy * dy + h * h;
+                if (d2 < best) { best = d2; nearest = int2(x + h, yy); }
+            }
+        }
+        if (best != NO_HIT)
+        {
+            int nearestIndex = nearest.y * width + nearest.x;
+            float4 colorQ;
+            float wq = OutlineWidth(nearestIndex, outputArray[nearestIndex], colorQ);
+            if (wq > 0 && best <= wq * wq)
+            {
+                Result[coord] = colorQ;
+                return;
+            }
+        }
+    }
+
     bool isEdge;
     int edgeObject;
     int edgeClass;

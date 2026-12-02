@@ -5,15 +5,19 @@ using Unity.InferenceEngine;
 using UnityEngine;
 
 /// <summary>
-/// Human body part parsing with SCHP (Self-Correction-Human-Parsing, LIP dataset, 20 labels)
-/// https://github.com/GoGoDuck912/Self-Correction-Human-Parsing
+/// Human body part parsing. Supported models (see <see cref="PartParsingProfile"/>, detected automatically):
+///  - SCHP (Self-Correction-Human-Parsing, LIP dataset, 20 labels, ResNet-101): most accurate, heavy (~150 GFLOPs per person)
+///    https://github.com/GoGoDuck912/Self-Correction-Human-Parsing
+///  - SegFormer-B0 clothes/body parts (ATR dataset, 18 labels): several times faster, coarser
+///    https://huggingface.co/mattmdjaga/segformer_b0_clothes
+/// Both are mapped onto the same body part IDs (<see cref="BodyParts"/>), so UI, presets and effects do not depend on the model.
 ///
 /// This is an OPTIONAL stage that refines the output of the <see cref="YOLOSegmentationRunner"/>: every pixel YOLO assigned to a person
 /// is additionally labelled with a body part (face, hair, upper clothes, arms, ...). See <see cref="BodyParts"/> for the encoding.
 /// All existing effects keep working, they just read <see cref="SegmentationRunner.ActiveOutputBuffer"/>.
 ///
 /// Setup (same as for YOLO, MI-GAN and Depth): add the PartParsing prefab to the scene (e.g. below the "Models" object)
-/// and assign the SCHP ONNX (LIP model, 473x473 input) to its Model Asset field. See Models/SCHP/README.md.
+/// and assign the ONNX to its Model Asset field. See Models/SCHP/README.md.
 /// Without a model assigned (or without the prefab) MIRAGE works exactly as before and the body part UI is hidden.
 ///
 /// How it works (executed by the <see cref="Pipeline"/> for each frame after segmentation, only while a body part is selected):
@@ -29,12 +33,25 @@ using UnityEngine;
 /// Because the pipeline processes one immutable camera snapshot at a time, the result is always aligned with the segmentation and depth
 /// of the same frame.
 /// </summary>
+public enum PartParsingProfile
+{
+    /// <summary>Detect the model from the name of its input</summary>
+    Auto = 0,
+    /// <summary>SCHP LIP model: input 'input' (N,3,473,473), BGR, output[1] = fusion logits (N,20,H/4,W/4)</summary>
+    SchpLip = 1,
+    /// <summary>SegFormer ATR model (mattmdjaga/segformer_b0_clothes): input 'pixel_values' (N,3,S,S), RGB, output 'logits' (N,18,S/4,S/4)</summary>
+    SegformerAtr = 2
+}
+
 public class PartParsingRunner : ModelRunner
 {
 #region Variables
     private const string ComputeShaderPath = "Models/SCHP/PartParsing";
     private const int MaxPersonsLimit = 8; // upper bound of the MaxPersons range attribute
-    private const int DefaultInputSize = 473; // SCHP LIP input size
+
+    [Tooltip("Which model is used. Auto detects SCHP / SegFormer from the ONNX. Input Width/Height 0 = default size of the model " +
+             "(SCHP 473, SegFormer 384; SegFormer sizes must be a multiple of 32, 512 is more accurate but slower).")]
+    public PartParsingProfile Profile = PartParsingProfile.Auto;
 
     [Tooltip("Maximum number of persons that get body parts per frame. Cost grows linearly (batched inference), reduce this on weak hardware.")]
     [Range(1, MaxPersonsLimit)]
@@ -47,6 +64,11 @@ public class PartParsingRunner : ModelRunner
     [Range(1.0f, 1.5f)]
     public float CropMargin = 1.1f;
 
+    [Tooltip("Takes the majority label of the last three frames for each pixel. Removes flicker at the borders of body parts " +
+             "(visible with effects like full opacity) at the cost of one frame of delay for real changes; fast motion can smear " +
+             "labels slightly at part borders.")]
+    public bool TemporalStabilization = true;
+
     /// <summary>YOLO instance buffer (int2: object index, class code) with body parts, valid for <see cref="ModelRunner.OutputFrameId"/></summary>
     public ComputeBuffer RefinedBuffer { get; private set; }
 
@@ -54,8 +76,15 @@ public class PartParsingRunner : ModelRunner
     public int LastParsedPersons { get; private set; }
 
     private YOLOSegmentationRunner yolo;
+    private Model loadedModel;
+    private PartParsingProfile resolvedProfile = PartParsingProfile.Auto;
+    private ComputeBuffer labelMapBuffer;
     private ComputeShader shader;
-    private int cropKernel, copyKernel, compositeKernel;
+    private int cropKernel, copyKernel, compositeKernel, voteKernel, clearHistoryKernel;
+
+    // Labels of the last two frames per pixel for the temporal vote; must be cleared whenever frames were not parsed in sequence
+    private ComputeBuffer historyBuffer;
+    private bool historyDirty = true;
 
     private ComputeBuffer cropParamsBuffer;
     private ComputeBuffer objectSlotBuffer;
@@ -70,6 +99,36 @@ public class PartParsingRunner : ModelRunner
 #endregion
 
 #region Model Preparation
+    /// <summary>The model that is used (<see cref="Profile"/>, or detected from the ONNX if Auto)</summary>
+    public PartParsingProfile ResolvedProfile
+    {
+        get
+        {
+            if (resolvedProfile != PartParsingProfile.Auto) return resolvedProfile;
+            if (Profile != PartParsingProfile.Auto) return resolvedProfile = Profile;
+            if (ModelAsset == null) return PartParsingProfile.SchpLip;
+            EnsureModelLoaded();
+            string input = loadedModel.inputs.Count > 0 ? loadedModel.inputs[0].name : "";
+            return resolvedProfile = input == "pixel_values" ? PartParsingProfile.SegformerAtr : PartParsingProfile.SchpLip;
+        }
+    }
+
+    /// <summary>True if the model can predict this body part (LIP label index, see <see cref="BodyParts"/>)</summary>
+    public bool SupportsPart(int lipLabel)
+    {
+        return lipLabel != BodyParts.Background && Array.IndexOf(LabelMap, lipLabel) >= 0;
+    }
+
+    private bool IsSegformer => ResolvedProfile == PartParsingProfile.SegformerAtr;
+    // label of the model -> LIP label (the body part IDs used everywhere else)
+    private int[] LabelMap => IsSegformer ? BodyParts.AtrToLip : BodyParts.LipToLip;
+    private int DefaultInputSize => IsSegformer ? 384 : 473;
+
+    private void EnsureModelLoaded()
+    {
+        if (loadedModel == null) loadedModel = ModelLoader.Load(ModelAsset);
+    }
+
     protected override void Awake()
     {
         // Optional component: without an ONNX the stage simply stays off (no error), so the prefab can stay in the scene
@@ -91,7 +150,7 @@ public class PartParsingRunner : ModelRunner
 
     /// <summary>
     /// The refined buffer must have exactly the layout of the YOLO instance buffer, so image and output size are taken from it.
-    /// Only the model input size (473 for the LIP model) is configured here.
+    /// Only the model input size is configured here (0 = default of the model).
     /// </summary>
     private void SyncWithSegmentation()
     {
@@ -111,18 +170,21 @@ public class PartParsingRunner : ModelRunner
 
     protected override void PrepareModel()
     {
-        var model = ModelLoader.Load(ModelAsset);
+        EnsureModelLoaded();
+        var model = loadedModel;
+        loadedModel = null;
+        bool segformer = IsSegformer;
         var graph = new FunctionalGraph();
 
-        // Preprocessing (BGR, normalisation) is done by PartParsing.compute, the input is already in the format the model expects
+        // Preprocessing (colour order, normalisation) is done by PartParsing.compute, the input is already in the format the model expects
         var input = graph.AddInput(DataType.Float, new DynamicTensorShape(-1, 3, InputHeight, InputWidth));
         var outputs = Functional.Forward(model, input);
 
         // SCHP outputs: [0] parsing logits, [1] fusion logits (final prediction in the SCHP reference code), [2] edge logits
-        // All logits are 20 x 119 x 119 for a 473 x 473 input
-        var logits = outputs[1];
+        // (N x 20 x 119 x 119 for a 473 x 473 input). SegFormer has one output: logits (N x 18 x S/4 x S/4)
+        var logits = outputs[segformer ? 0 : 1];
         logits = Functional.Interpolate(logits, new int[] { InputHeight, InputWidth }, mode: "linear");
-        var labels = Functional.ArgMax(logits, 1); // N x H x W, LIP label per pixel
+        var labels = Functional.ArgMax(logits, 1); // N x H x W, label of the model per pixel
 
         runtimeModel = graph.Compile(labels);
 
@@ -132,13 +194,32 @@ public class PartParsingRunner : ModelRunner
         cropKernel = shader.FindKernel("CropInput");
         copyKernel = shader.FindKernel("CopyInstances");
         compositeKernel = shader.FindKernel("Composite");
+        voteKernel = shader.FindKernel("TemporalVote");
+        clearHistoryKernel = shader.FindKernel("ClearHistory");
 
         RefinedBuffer = new ComputeBuffer(OutputWidth * OutputHeight, sizeof(int) * 2);
+        historyBuffer = new ComputeBuffer(OutputWidth * OutputHeight, sizeof(uint));
+        historyDirty = true;
         cropParamsBuffer = new ComputeBuffer(MaxPersonsLimit, sizeof(float) * 4);
         objectSlotBuffer = new ComputeBuffer(Mathf.Max(1, MaxObjects), sizeof(int));
         cropParams = new float[MaxPersonsLimit * 4];
         objectSlots = new int[Mathf.Max(1, MaxObjects)];
 
+        var map = LabelMap;
+        labelMapBuffer = new ComputeBuffer(map.Length, sizeof(int));
+        labelMapBuffer.SetData(map);
+        if (segformer)
+        {
+            shader.SetInt("BgrOrder", 0); // RGB, ImageNet normalisation
+            shader.SetVector("Mean", new Vector4(0.485f, 0.456f, 0.406f, 0));
+            shader.SetVector("Std", new Vector4(0.229f, 0.224f, 0.225f, 1));
+        }
+        else
+        {
+            shader.SetInt("BgrOrder", 1); // BGR, the SCHP normalisation (given in BGR order)
+            shader.SetVector("Mean", new Vector4(0.406f, 0.456f, 0.485f, 0));
+            shader.SetVector("Std", new Vector4(0.225f, 0.224f, 0.229f, 1));
+        }
         shader.SetInt("CropSize", InputWidth);
         shader.SetInt("Width", OutputWidth);
         shader.SetInt("Height", OutputHeight);
@@ -156,6 +237,8 @@ public class PartParsingRunner : ModelRunner
     {
         yolo = segmentation;
         numSlots = 0;
+        bool historyDirtyBefore = historyDirty;
+        historyDirty = true; // reset below once this frame is parsed; stays set otherwise, so the next frame starts without stale history
         if (yolo == null || yolo.OutputBuffer == null || yolo.OutputFrameId != InputFrameId) yield break;
         if (!yolo.RequireCpuMetadataReadback)
         {
@@ -177,6 +260,14 @@ public class PartParsingRunner : ModelRunner
             OutputFrameId = InputFrameId; // nothing to refine, the copy is the result
             yield break;
         }
+
+        // The history is only valid for frames parsed in sequence: persons that were absent (or not parsed) in the previous frame start fresh
+        if (historyDirtyBefore && TemporalStabilization && historyBuffer != null)
+        {
+            shader.SetBuffer(clearHistoryKernel, "History", historyBuffer);
+            shader.Dispatch(clearHistoryKernel, Mathf.CeilToInt(OutputWidth * OutputHeight / 64f), 1, 1);
+        }
+        historyDirty = !TemporalStabilization; // history is not maintained while the vote is off
 
         // Crop the persons out of the frame
         PrepareCrops(persons, frame);
@@ -209,13 +300,16 @@ public class PartParsingRunner : ModelRunner
     protected override void ReadOutput()
     {
         var content = yolo.OutputContentSize;
-        shader.SetBuffer(compositeKernel, "Segmentation", RefinedBuffer);
-        shader.SetBuffer(compositeKernel, "Labels", ComputeTensorData.Pin(labelTensor).buffer);
-        shader.SetBuffer(compositeKernel, "ObjectSlot", objectSlotBuffer);
-        shader.SetBuffer(compositeKernel, "CropParams", cropParamsBuffer);
+        int kernel = TemporalStabilization ? voteKernel : compositeKernel;
+        shader.SetBuffer(kernel, "Segmentation", RefinedBuffer);
+        shader.SetBuffer(kernel, "Labels", ComputeTensorData.Pin(labelTensor).buffer);
+        shader.SetBuffer(kernel, "ObjectSlot", objectSlotBuffer);
+        shader.SetBuffer(kernel, "LabelMap", labelMapBuffer);
+        shader.SetBuffer(kernel, "CropParams", cropParamsBuffer);
+        if (TemporalStabilization) shader.SetBuffer(kernel, "History", historyBuffer);
         shader.SetFloat("ContentWidth", content.x);
         shader.SetFloat("ContentHeight", content.y);
-        shader.Dispatch(compositeKernel, Mathf.CeilToInt(OutputWidth / 8f), Mathf.CeilToInt(OutputHeight / 8f), 1);
+        shader.Dispatch(kernel, Mathf.CeilToInt(OutputWidth / 8f), Mathf.CeilToInt(OutputHeight / 8f), 1);
         labelTensor = null; // owned by the worker
     }
 
@@ -302,6 +396,8 @@ public class PartParsingRunner : ModelRunner
         foreach (var t in inputTensors.Values) t.Dispose();
         inputTensors.Clear();
         RefinedBuffer?.Release();
+        historyBuffer?.Release();
+        labelMapBuffer?.Release();
         cropParamsBuffer?.Release();
         objectSlotBuffer?.Release();
         if (shader != null) Destroy(shader);

@@ -491,7 +491,8 @@ public class YOLOSegmentationRunner : SegmentationRunner
         resolvedFormat = YoloOutputFormat.DenseAnchors;
     }
 
-    private static int[] ParseShapeDimensions(string descriptor)
+    /// <summary>Dimensions from the shape in a FunctionalTensor description, -1 for symbolic ones (also used by <see cref="PoseRunner"/>)</summary>
+    internal static int[] ParseShapeDimensions(string descriptor)
     {
         if (string.IsNullOrWhiteSpace(descriptor)) return Array.Empty<int>();
         int close = descriptor.LastIndexOf(')');

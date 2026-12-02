@@ -6,6 +6,7 @@ struct ClassSettings {
     float minRange;
     float maxRange;
     float4 color;
+    float width; // effect width in pixels, 0 = unused (see PostProcessorSetting.Width)
 };
 
 StructuredBuffer<ClassSettings> selectedClasses;
@@ -67,37 +68,67 @@ bool IsClassSelected(int classId, float depth)
     return false;
 }
 
-float4 GetColorForClassAndDepth(int classId, float depth)
+// Index of the setting that applies to a class code and depth, -1 if none
+int FindSettingIndex(int classId, float depth)
 {
-    float4 result = float4(0, 0, 0, 0);
-    bool found = false;
-
     // Body part settings are more specific than whole class settings, so they take precedence (first pass).
     // Without body part codes this behaves exactly like before.
     if (classId >= PART_BASE)
     {
-        for (int i = 0; i < selectedClassesCount && !found; i++)
+        for (int i = 0; i < selectedClassesCount; i++)
         {
             if (selectedClasses[i].classId == classId &&
                 IsDepthInRange(depth, selectedClasses[i].minRange, selectedClasses[i].maxRange))
-            {
-                result = selectedClasses[i].color;
-                found = true;
-            }
+                return i;
         }
     }
 
     int baseClass = BaseClassOf(classId);
-    for (int j = 0; j < selectedClassesCount && !found; j++)
+    for (int j = 0; j < selectedClassesCount; j++)
     {
         if (selectedClasses[j].classId < PART_BASE && selectedClasses[j].classId == baseClass &&
             IsDepthInRange(depth, selectedClasses[j].minRange, selectedClasses[j].maxRange))
-        {
-            result = selectedClasses[j].color;
-            found = true;
-        }
+            return j;
     }
-    return result;
+    return -1;
+}
+
+float4 GetColorForClassAndDepth(int classId, float depth)
+{
+    int index = FindSettingIndex(classId, depth);
+    return index >= 0 ? selectedClasses[index].color : float4(0, 0, 0, 0);
+}
+
+float GetWidthForClassAndDepth(int classId, float depth)
+{
+    int index = FindSettingIndex(classId, depth);
+    return index >= 0 ? selectedClasses[index].width : 0;
+}
+
+// ---------------------------------------------------------------- Bone-gradient DR (PoseRunner, BoneDrField.compute)
+// Per pixel of the segmentation output: x = opacity DR (0-1), y = blur DR (0-1), z = outline width (px), w = 1 for a posed person.
+// _BoneDrActive is set per effect by PostProcessor.BindBoneField (1 only while the bones use this effect).
+// Effects combine it with their class settings: the stronger DR wins. Bone DR only applies to person pixels.
+StructuredBuffer<float4> _BoneDrField;
+int _BoneDrActive;
+
+#define BONE_PERSON_CLASS 0           // BodyParts.PersonClassId
+#define BONE_MAX_BLUR_SIGMA 16.0      // RegionDr.MaxBlurSigma
+#define BONE_MAX_BLUR_RADIUS 30       // RegionDr.MaxBlurRadius
+#define BONE_MIN_BLUR_SIGMA 0.3       // below this a Gaussian is visually the identity
+#define BONE_MIN_OUTLINE_PX 0.5
+#define BONE_OUTLINE_FADE_PX 3.0      // a bone outline narrower than this is drawn translucent, so it grows in without popping
+
+bool IsBoneDrPixel(int objectId, int classCode)
+{
+    return _BoneDrActive != 0 && objectId >= 0 && BaseClassOf(classCode) == BONE_PERSON_CLASS;
+}
+
+float4 ReadBoneDr(int outputIndex)
+{
+    float4 value = float4(0, 0, 0, 0);
+    [branch] if (_BoneDrActive != 0) value = _BoneDrField[outputIndex];
+    return value;
 }
 
 #endif

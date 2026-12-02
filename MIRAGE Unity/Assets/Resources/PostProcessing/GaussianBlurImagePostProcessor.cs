@@ -78,6 +78,8 @@ public class GaussianBlurImagePostProcessor : ImagePostProcessor
         activeShader.SetBuffer(horizontalKernel, "objectDepths", depthEstimationRunner.ObjectDepthBuffer);
         activeShader.SetTexture(horizontalKernel, "InputTexture", Input);
         activeShader.SetTexture(horizontalKernel, "TempResult", temporaryRT);
+        BindBoneField(activeShader, horizontalKernel);
+        BindBoneField(activeShader, verticalKernel);
 
         // Horizontal pass
         activeShader.Dispatch(horizontalKernel, groupsX, groupsY, 1);

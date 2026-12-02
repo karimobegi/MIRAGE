@@ -55,6 +55,8 @@ public class Pipeline : MonoBehaviour
     public TMP_Text postProcessingTimeText;
     [Tooltip("Optional, shows the duration of the body part parsing stage")]
     public TMP_Text partParsingTimeText;
+    [Tooltip("Optional, shows the duration of the bone DR field stage (pose model readback, tracking and field)")]
+    public TMP_Text poseTimeText;
 
     [SerializeField] private CameraInput sourceInput;
     [SerializeField] private Transform postProcessorsRoot;
@@ -64,7 +66,10 @@ public class Pipeline : MonoBehaviour
     [SerializeField] private InpaintingRunner inpaintingModel;
     [Tooltip("Optional body part model (SCHP). Found automatically if the PartParsing prefab is in the scene.")]
     [SerializeField] private PartParsingRunner partParsingModel;
+    [Tooltip("Optional pose model (YOLO pose) for the bone-gradient DR. Found automatically if the PoseEstimation prefab is in the scene.")]
+    [SerializeField] private PoseRunner poseModel;
     public PartParsingRunner ActivePartParsingModel => partParsingModel;
+    public PoseRunner ActivePoseModel => poseModel;
     public InpaintingRunner ActiveInpaintingModel => inpaintingModel;
     public CameraInput ActiveSourceInput => sourceInput != null ? sourceInput : CameraInput.Instance;
     public SecondaryViewpoint[] SecondaryViewpoints => secondaryViewpoints;
@@ -112,6 +117,7 @@ public class Pipeline : MonoBehaviour
         if (segmentationModel == null) segmentationModel = FindAnyObjectByType<YOLOSegmentationRunner>();
         if (depthModel == null) depthModel = FindAnyObjectByType<DepthEstimationRunner>();
         if (partParsingModel == null) partParsingModel = FindAnyObjectByType<PartParsingRunner>();
+        if (poseModel == null) poseModel = FindAnyObjectByType<PoseRunner>();
         if (inpaintingModel == null)
         {
             var candidates = FindObjectsByType<InpaintingRunner>(FindObjectsSortMode.None)
@@ -154,6 +160,22 @@ public class Pipeline : MonoBehaviour
             }
             else segmentationModel.AttachPartParsing(partParsingModel);
         }
+        // The pose model is optional as well: without prefab or ONNX the bone UI is hidden
+        if (poseModel != null)
+        {
+            if (!poseModel.IsPrepared)
+            {
+                if (poseModel.ModelAsset != null)
+                    Debug.LogWarning("Pose could not start, check its Model Asset and the Console. Bone-gradient DR is disabled.", poseModel);
+                poseModel = null;
+            }
+            else if (poseModel.OutputWidth != segmentationModel.OutputWidth || poseModel.OutputHeight != segmentationModel.OutputHeight)
+            {
+                Debug.LogError("Pose and segmentation output dimensions must match. Bone-gradient DR is disabled.", poseModel);
+                poseModel = null;
+            }
+            else segmentationModel.AttachPose(poseModel);
+        }
         postProcessingOverlay = CreateTexture(segmentationModel.OutputWidth, segmentationModel.OutputHeight, "MIRAGE effects");
         imagePostProcessingOverlay = CreateTexture(segmentationModel.ImageWidth, segmentationModel.ImageHeight, "MIRAGE image effects");
         processingFrame = CreateTexture(segmentationModel.ImageWidth, segmentationModel.ImageHeight, "MIRAGE processing frame");
@@ -173,7 +195,7 @@ public class Pipeline : MonoBehaviour
         cpuPostProcessors = DiscoverProcessors<CPUPostProcessor>(postProcessorsRoot, secondaryRoots);
         foreach (var processor in cpuPostProcessors)
             processor.Initialize(segmentationModel, depthModel, CPUPostProcessingContainer, this);
-        gpuPostProcessors = DiscoverProcessors<PostProcessor>(postProcessorsRoot, secondaryRoots);
+        gpuPostProcessors = OrderForComposition(DiscoverProcessors<PostProcessor>(postProcessorsRoot, secondaryRoots));
         foreach (var processor in gpuPostProcessors)
             processor.Initialize(segmentationModel, depthModel,
                 processor is ImagePostProcessor ? imagePostProcessingOverlay : postProcessingOverlay);
@@ -205,7 +227,7 @@ public class Pipeline : MonoBehaviour
                 processor.Initialize(segmentationModel, depthModel, viewpoint.CPUPostProcessingContainer, this);
 
             viewpoint.GpuPostProcessors = viewpoint.PostProcessorsRoot != null
-                ? viewpoint.PostProcessorsRoot.GetComponentsInChildren<PostProcessor>(false)
+                ? OrderForComposition(viewpoint.PostProcessorsRoot.GetComponentsInChildren<PostProcessor>(false))
                 : Array.Empty<PostProcessor>();
             foreach (var processor in viewpoint.GpuPostProcessors)
                 processor.Initialize(segmentationModel, depthModel,
@@ -236,6 +258,7 @@ public class Pipeline : MonoBehaviour
                 lastSourceVersion = source.SourceVersion;
                 ResetTracking();
                 depthModel.ResetOutput();
+                if (poseModel != null) poseModel.ResetTracking();
                 if (inpaintingModel != null) inpaintingModel.ResetHistory();
                 foreach (var viewpoint in secondaryViewpoints)
                 {
@@ -251,29 +274,36 @@ public class Pipeline : MonoBehaviour
             Graphics.Blit(source.CurrentFrame, processingFrame);
             bool needCpuMetadata = ForceCpuMetadataReadback || HasActiveCpuPostProcessors();
             bool partsActive = partParsingModel != null && partParsingModel.enabled && partParsingModel.IsEnabled && partParsingModel.IsPrepared;
-            // Body parts crop persons by their bounding boxes, which are part of the compact CPU metadata
-            segmentationModel.RequireCpuMetadataReadback = needCpuMetadata || partsActive;
+            bool posesActive = poseModel != null && poseModel.enabled && poseModel.IsEnabled && poseModel.IsPrepared;
+            // Body parts crop persons by their bounding boxes, which are part of the compact CPU metadata.
+            // Poses are assigned to persons by their bounding boxes as well.
+            segmentationModel.RequireCpuMetadataReadback = needCpuMetadata || partsActive || posesActive;
             depthModel.RequireCpuDepthReadback = needCpuMetadata;
 
             segmentationModel.SetInputFrame(frameId, capturedAt);
             depthModel.SetInputFrame(frameId, capturedAt);
+            if (posesActive) poseModel.SetInputFrame(frameId, capturedAt);
             bool skipIdleDepth = AutoSkipDepthWhenIdle && !needCpuMetadata && !HasAnyActiveGpuOrInpaintingEffect();
             bool useDepth = depthModel.IsEnabled && depthModel.IsPrepared && !skipIdleDepth;
             depthModel.ActiveThisFrame = useDepth;
             if (!useDepth) depthModel.ResetOutput();
             benchmarkManager.StartIteration();
 
+            double poseStartedAt = Time.realtimeSinceStartupAsDouble;
             if (RunAsSequence)
             {
                 yield return RunSegmentation(processingFrame);
                 if (useDepth) yield return RunDepth(processingFrame);
+                if (posesActive) yield return poseModel.RunModel(processingFrame);
             }
             else
             {
-                bool segmentationDone = false, depthDone = !useDepth;
+                // The pose model reads the same snapshot and is independent of segmentation and depth
+                bool segmentationDone = false, depthDone = !useDepth, poseDone = !posesActive;
                 StartCoroutine(Complete(RunSegmentation(processingFrame), () => segmentationDone = true));
                 if (useDepth) StartCoroutine(Complete(RunDepth(processingFrame), () => depthDone = true));
-                while (!segmentationDone || !depthDone) yield return null;
+                if (posesActive) StartCoroutine(Complete(poseModel.RunModel(processingFrame), () => poseDone = true));
+                while (!segmentationDone || !depthDone || !poseDone) yield return null;
             }
 
             // No next segmentation starts while downstream models read its buffers.
@@ -289,6 +319,12 @@ public class Pipeline : MonoBehaviour
                 double partsStartedAt = Time.realtimeSinceStartupAsDouble;
                 yield return partParsingModel.RunModel(processingFrame, segmentationModel);
                 SetTiming(partParsingTimeText, "Body parts", partsStartedAt);
+            }
+            // Always built while bones have DR (also if the pose model missed this frame), so effects read a field of this frame
+            if (posesActive)
+            {
+                poseModel.BuildField(segmentationModel, capturedAt);
+                SetTiming(poseTimeText, "Pose and bone field", poseStartedAt);
             }
             if (useDepth)
             {
@@ -542,8 +578,9 @@ public class Pipeline : MonoBehaviour
                 {
                     if (!(processor is ImageCopyPostProcessor)) needImageOverlay = true;
                 }
-                else if (processor.ClassSettings != null && processor.ClassSettings.Length > 0)
+                else
                 {
+                    // Running means class settings or bone DR (PostProcessor.SetBoneDr)
                     needOverlay = true;
                 }
             }
@@ -602,6 +639,16 @@ public class Pipeline : MonoBehaviour
             if (gpuProcessors[i] is ImageCopyPostProcessor copy && copy.enabled && copy.IsRunning)
                 return true;
         return false;
+    }
+
+    /// <summary>
+    /// Opacity runs after the other image effects: it multiplies the alpha of pixels they drew (e.g. blurred), so blur and opacity
+    /// on the same region combine. Otherwise the scene order is kept (stable sort).
+    /// </summary>
+    internal static PostProcessor[] OrderForComposition(PostProcessor[] processors)
+    {
+        if (processors == null) return Array.Empty<PostProcessor>();
+        return processors.OrderBy(p => p is ImagePostProcessor && p.EffectType == EffectType.Opacity ? 1 : 0).ToArray();
     }
 
     private static T[] DiscoverProcessors<T>(Transform root, Transform[] excludedRoots) where T : MonoBehaviour
