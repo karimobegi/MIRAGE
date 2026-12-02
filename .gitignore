@@ -1,2 +1,10 @@
 # Ignore MacOS system files
 .DS_STORE
+
+# Local test media (videos, images; often copyrighted). Never published.
+MIRAGE Unity/Assets/Resources/Videos/
+MIRAGE Unity/Assets/Resources/Videos.meta
+
+# Meta Immersive Debugger Dev Agent: local server address and an access token
+MIRAGE Unity/Assets/Resources/DevAgentSettings.asset
+MIRAGE Unity/Assets/Resources/DevAgentSettings.asset.meta

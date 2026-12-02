@@ -26,6 +26,7 @@ namespace UnityEngine
         public static readonly List<Object> Objects = new List<Object>();
         public Object() { Objects.Add(this); }
         public static T FindAnyObjectByType<T>() where T : Object => Objects.OfType<T>().FirstOrDefault();
+        public static T FindAnyObjectByType<T>(FindObjectsInactive inactive) where T : Object => Objects.OfType<T>().FirstOrDefault();
         public static T[] FindObjectsByType<T>(FindObjectsSortMode mode) where T : Object => Objects.OfType<T>().ToArray();
         public static T[] FindObjectsByType<T>(FindObjectsInactive inactive,FindObjectsSortMode mode) where T : Object => Objects.OfType<T>().ToArray();
         public static T Instantiate<T>(T value) where T : Object
@@ -204,6 +205,7 @@ namespace UnityEngine
         public readonly Dictionary<string, ComputeBuffer> BoundBuffers = new Dictionary<string, ComputeBuffer>();
         public int Dispatches;
         public int FindKernel(string name) => 0;
+        public bool HasKernel(string name) => false;
         public void SetInt(string name,int value) { }
         public void SetFloat(string name,float value) { }
         public void SetBool(string name,bool value) { }
@@ -353,6 +355,8 @@ namespace Unity.InferenceEngine
     public enum CoordOrigin { TopLeft }
     public class Model
     {
+        public struct Input { public string name; }
+        public List<Input> inputs=new List<Input>();
         public List<int> layers=new List<int>();
         public string[] TestOutputDescriptors;
     }
@@ -440,11 +444,12 @@ namespace Unity.InferenceEngine
 
 // Collaborator seams: the real runtime classes under test are compiled separately.
 public interface IEffectHandler { EffectType EffectType {get;} void UpdateClasses(); void UpdateClasses(List<EffectSetting> settings); }
-public enum EffectType { Info,Inpainting }
+public enum EffectType { Info,Inpainting,Opacity,GaussianBlur,Outline }
 public class EffectSetting { public int ClassID; public float MinRange,MaxRange; }
 public class PostProcessorSetting : EffectSetting
 {
     public UnityEngine.Color color;
+    public float Width;
     public PostProcessorSetting(int id,UnityEngine.Color color,float min=0,float max=0) { ClassID=id;this.color=color;MinRange=min;MaxRange=max; }
     public PostProcessorSettingStruct ToStruct()=>new PostProcessorSettingStruct();
 }

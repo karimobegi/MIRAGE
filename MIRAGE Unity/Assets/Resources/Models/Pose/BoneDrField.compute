@@ -1,0 +1,133 @@
+#pragma kernel BuildField
+
+// Bone-gradient DR field (see PoseRunner.cs and Skeleton.cs for the model). Skeleton.Evaluate is the CPU reference of this kernel,
+// keep both in sync.
+//
+// For every pixel of the segmentation output that belongs to a person with an assigned pose:
+//   value_b = lerp(joint value at the nearer end of bone b, DR of bone b, g(min(1, u / fade))),  u = 2 min(t, 1 - t), g(x) = x (2 - x)
+//   w_b     = c_b * exp(-(D_b - D_min + o_b) / s),  D_b = sqrt(d_b^2 + (s/2)^2),  o_b = distance beyond a shared joint along the axis
+//   DR      = sum(w_b value_b) / sum(w_b) * presence
+// t = position along the bone axis (0 start joint, 1 end joint), d_b = distance to the bone shape (0 inside a torso half),
+// s = boundary softness in pixels, c_b = bone confidence.
+// Output per pixel: x = opacity DR (0-1), y = blur DR (0-1), z = outline width (px), w = 1 if the pixel belongs to a posed person.
+
+#define NUM_BONES 11
+#define BONE_STRIDE 6
+#define PART_BASE 1000
+#define MIN_FADE 0.1
+
+uint Width;
+uint Height;
+int NumObjects;                          // valid entries of ObjectSlot
+int PersonClass;
+
+StructuredBuffer<int2> Segmentation;     // YOLO instance buffer: object index, class code
+StructuredBuffer<int> ObjectSlot;        // object index -> person slot, -1 if the object has no pose
+// (slot * NUM_BONES + bone) * BONE_STRIDE: shape (a, b), shape (c, d), axis (start, end),
+// (confidence, 1 if the start joint is shared, 1 if the end joint is shared, 0), DR at the start joint, DR at the end joint
+StructuredBuffer<float4> Bones;
+StructuredBuffer<float4> SlotParams;     // per slot: x = boundary softness (px), y = presence (0-1), z = fade (0.1-1)
+StructuredBuffer<float4> BoneValues;     // per bone: opacity DR, blur DR, outline px
+RWStructuredBuffer<float4> Field;
+
+float SegmentDistanceSq(float2 p, float2 a, float2 b)
+{
+    float2 ab = b - a;
+    float lengthSq = dot(ab, ab);
+    float t = lengthSq > 1e-6 ? saturate(dot(p - a, ab) / lengthSq) : 0.0;
+    float2 e = a + t * ab - p;
+    return dot(e, e);
+}
+
+float Cross2(float2 a, float2 b)
+{
+    return a.x * b.y - a.y * b.x;
+}
+
+// 0 inside a (non-degenerate) quad, else the distance to its outline. Segments are stored as the degenerate quad a, b, b, a.
+float PrimitiveDistance(float2 p, float2 a, float2 b, float2 c, float2 d)
+{
+    float d2 = min(min(SegmentDistanceSq(p, a, b), SegmentDistanceSq(p, b, c)), min(SegmentDistanceSq(p, c, d), SegmentDistanceSq(p, d, a)));
+    float c1 = Cross2(b - a, p - a);
+    float c2 = Cross2(c - b, p - b);
+    float c3 = Cross2(d - c, p - c);
+    float c4 = Cross2(a - d, p - d);
+    bool inside = (c1 > 0 && c2 > 0 && c3 > 0 && c4 > 0) || (c1 < 0 && c2 < 0 && c3 < 0 && c4 < 0);
+    return inside ? 0.0 : sqrt(d2);
+}
+
+// Unclamped position along the bone axis (0 start joint, 1 end joint)
+float AxisParameter(float2 p, float4 axis, out float length)
+{
+    float2 direction = axis.zw - axis.xy;
+    float lengthSq = dot(direction, direction);
+    length = sqrt(lengthSq);
+    return lengthSq > 1e-6 ? dot(p - axis.xy, direction) / lengthSq : 0.5;
+}
+
+float RampWeight(float t, float fade)
+{
+    float x = saturate(2.0 * min(t, 1.0 - t) / max(MIN_FADE, fade));
+    return x * (2.0 - x);
+}
+
+[numthreads(8, 8, 1)]
+void BuildField(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= Width || id.y >= Height)
+        return;
+
+    uint index = id.y * Width + id.x;
+    int2 c = Segmentation[index];
+    float4 result = float4(0, 0, 0, 0);
+
+    int slot = -1;
+    // Do not index a buffer in a compound boolean (background has object index -1)
+    if (c.x >= 0 && c.x < NumObjects && c.y >= 0 && ((uint)c.y % (uint)PART_BASE) == (uint)PersonClass)
+        slot = ObjectSlot[c.x];
+
+    if (slot >= 0)
+    {
+        float4 parameters = SlotParams[slot];
+        float softness = max(1e-3, parameters.x);
+        float softSq = 0.25 * softness * softness;
+        float2 p = float2(id.xy) + 0.5;
+
+        float distances[NUM_BONES];
+        float minimum = 1e30;
+        [unroll]
+        for (int b = 0; b < NUM_BONES; b++)
+        {
+            uint baseIndex = ((uint)slot * NUM_BONES + b) * BONE_STRIDE;
+            float4 ab = Bones[baseIndex];
+            float4 cd = Bones[baseIndex + 1];
+            float d = PrimitiveDistance(p, ab.xy, ab.zw, cd.xy, cd.zw);
+            distances[b] = sqrt(d * d + softSq);
+            if (Bones[baseIndex + 3].x > 0)
+                minimum = min(minimum, distances[b]);
+        }
+
+        float weightSum = 0;
+        float3 accumulated = float3(0, 0, 0);
+        [unroll]
+        for (int k = 0; k < NUM_BONES; k++)
+        {
+            uint baseIndex = ((uint)slot * NUM_BONES + k) * BONE_STRIDE;
+            float4 info = Bones[baseIndex + 3]; // confidence, start joint shared, end joint shared
+            if (info.x <= 0)
+                continue;
+            float length;
+            float s = AxisParameter(p, Bones[baseIndex + 2], length);
+            // Beyond a shared joint the neighbouring bone takes over (free ends: hands, feet, hair stay with their bone)
+            float overshoot = (info.y * max(0.0, -s) + info.z * max(0.0, s - 1.0)) * length;
+            float w = info.x * exp(-(distances[k] - minimum + overshoot) / softness);
+            float t = saturate(s);
+            float3 jointValue = t < 0.5 ? Bones[baseIndex + 4].xyz : Bones[baseIndex + 5].xyz;
+            accumulated += w * lerp(jointValue, BoneValues[k].xyz, RampWeight(t, parameters.z));
+            weightSum += w;
+        }
+        if (weightSum > 0)
+            result = float4(accumulated / weightSum * saturate(parameters.y), 1);
+    }
+    Field[index] = result;
+}

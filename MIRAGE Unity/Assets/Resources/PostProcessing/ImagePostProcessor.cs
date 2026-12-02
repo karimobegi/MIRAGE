@@ -43,9 +43,10 @@ public class ImagePostProcessor : PostProcessor, IEffectHandler
        if (activeShader == null) return;
        activeShader.SetInt("_UseDepthFilter", depthEstimationRunner.IsEnabled && depthEstimationRunner.IsPrepared ? 1 : 0);
        activeShader.SetInt("_DepthObjectCapacity", depthEstimationRunner.MaxObjects);
-       activeShader.SetBuffer(kernelHandle, "outputArray", segmentationRunner.OutputBuffer);
+       activeShader.SetBuffer(kernelHandle, "outputArray", segmentationRunner.ActiveOutputBuffer);
        activeShader.SetTexture(kernelHandle, "InputTexture", Input);
-       activeShader.SetBuffer(kernelHandle, "objectDepths", depthEstimationRunner.ObjectDepthBuffer);   
+       activeShader.SetBuffer(kernelHandle, "objectDepths", depthEstimationRunner.ObjectDepthBuffer);
+       BindBoneField(activeShader, kernelHandle);
        activeShader.Dispatch(kernelHandle, Mathf.CeilToInt(segmentationRunner.ImageWidth / 8f), Mathf.CeilToInt(segmentationRunner.ImageHeight / 8f), 1);
     }
 

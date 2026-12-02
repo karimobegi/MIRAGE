@@ -41,7 +41,28 @@ public class VideoProjectionSurface : MonoBehaviour
         #endif
     }
 
-    private void UpdateProjectionTransform()
+    public RenderTexture RenderTexture => renderTexture;
+
+    /// <summary>Shows another texture (e.g. a runtime render texture with the resolution of the pipeline, see MirageResolution)</summary>
+    public void SetRenderTexture(RenderTexture texture)
+    {
+        renderTexture = texture;
+        var meshRenderer = GetComponent<MeshRenderer>();
+        if (Application.isPlaying && meshRenderer != null && meshRenderer.sharedMaterial != null && meshRenderer.sharedMaterial != projectionMaterial)
+            meshRenderer.sharedMaterial.mainTexture = texture; // the instance created by SetupMaterial
+    }
+
+    /// <summary>Sets the field of view and aspect ratio at runtime (e.g. from the intrinsics of a head-mounted camera) and rebuilds the mesh</summary>
+    public void Configure(float horizontalFieldOfViewDegrees, float aspect)
+    {
+        fieldOfViewDegrees = Mathf.Clamp(horizontalFieldOfViewDegrees, 1f, 179.9f);
+        aspectRatio = Mathf.Max(0.01f, aspect);
+        GenerateProjectionMesh();
+        UpdateProjectionTransform();
+    }
+
+    /// <summary>Re-places the surface in front of the viewer transform; call after moving the viewer (e.g. a head-mounted camera)</summary>
+    public void UpdateProjectionTransform()
     {
         if (viewerTransform == null) return;
 

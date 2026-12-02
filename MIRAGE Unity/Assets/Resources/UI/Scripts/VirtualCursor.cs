@@ -5,8 +5,11 @@ using System.Collections.Generic;
 
 /// <summary>
 /// Virtual Cursor for navigating UI with keyboard/gamepad.
-/// 
+///
 /// Mimics the input of mouse cursor
+///
+/// In a headset (world-space canvas, XR active) the cursor can also follow a controller ray: point at the canvas with a Quest
+/// controller, the trigger clicks and drags (sliders, the opacity/blur graph). Keyboard/gamepad keep working.
 /// </summary>
 
 [RequireComponent(typeof(RectTransform))]
@@ -17,7 +20,14 @@ public class VirtualCursor : MonoBehaviour
     public Image cursorImage;
     public Color normalColor = Color.white;
     public Color clickedColor = Color.yellow;
-    
+
+    [Tooltip("World-space canvas in a headset: move the cursor with a controller ray, the trigger clicks and drags")]
+    public bool UseXRController = true;
+    [Tooltip("Longest controller ray in metres")]
+    public float MaxRayLength = 5f;
+    [Tooltip("Width of the drawn controller ray in metres (0 = not drawn)")]
+    public float RayWidth = 0.003f;
+
     private RectTransform rectTransform;
     private Canvas canvas;
     private PointerEventData pointerEventData;
@@ -25,9 +35,12 @@ public class VirtualCursor : MonoBehaviour
     private bool isDragging = false;
     private GameObject dragHandler = null;
 
-    private GraphicRaycaster raycaster;   
+    private GraphicRaycaster raycaster;
 
     private float scale;
+    private bool xrTriggerHeld;
+    private LineRenderer rayLine;
+    private Vector2 lastScreenPosition;
 
   
     void Start()
@@ -49,52 +62,95 @@ public class VirtualCursor : MonoBehaviour
 
     void Update()
     {
-        // Move cursor
-        Vector2 movement = new Vector2(
-            Input.GetAxis("Horizontal") * cursorSpeed * Time.deltaTime * scale,
-            Input.GetAxis("Vertical") * cursorSpeed * Time.deltaTime * scale
-        );
-        rectTransform.position += new Vector3(movement.x, movement.y, 0);
-        
-        // Clamp to canvas bounds using anchors
         RectTransform canvasRect = canvas.GetComponent<RectTransform>();
-        Vector3[] canvasCorners = new Vector3[4];
-        canvasRect.GetWorldCorners(canvasCorners);
-        
-        Vector3 pos = rectTransform.position;
-        pos.x = Mathf.Clamp(pos.x, canvasCorners[0].x, canvasCorners[2].x);
-        pos.y = Mathf.Clamp(pos.y, canvasCorners[0].y, canvasCorners[2].y);
-        rectTransform.position = pos;
-        
+        scale = canvasRect.localScale.x; // changes when the canvas switches between screen and world space
+        Ray ray = default;
+        var hand = UnityEngine.XR.XRNode.RightHand;
+        bool controller = UseXRController && WorldSpaceCursor && XRControllerInput.IsXRActive &&
+                          XRControllerInput.TryGetRay(out ray, out hand);
+        bool xrTrigger = false;
+        if (controller)
+        {
+            xrTrigger = XRControllerInput.Trigger(hand);
+            // The cursor follows the point where the controller ray meets the canvas
+            var plane = new Plane(canvasRect.forward, canvasRect.position);
+            float length = MaxRayLength;
+            if (plane.Raycast(ray, out float distance) && distance <= MaxRayLength)
+            {
+                rectTransform.position = ray.GetPoint(distance);
+                length = distance;
+            }
+            DrawRay(ray.origin, ray.GetPoint(length));
+        }
+        else
+        {
+            if (rayLine != null) rayLine.enabled = false;
+            // Move cursor along the canvas (also when the canvas is turned towards a headset user)
+            Vector2 movement = new Vector2(
+                Input.GetAxis("Horizontal") * cursorSpeed * Time.deltaTime * scale,
+                Input.GetAxis("Vertical") * cursorSpeed * Time.deltaTime * scale
+            );
+            rectTransform.position += canvasRect.right * movement.x + canvasRect.up * movement.y;
+        }
+
+        // Clamp to the canvas rectangle, in the canvas' own plane
+        Vector3 local = canvasRect.InverseTransformPoint(rectTransform.position);
+        Rect bounds = canvasRect.rect;
+        local.x = Mathf.Clamp(local.x, bounds.xMin, bounds.xMax);
+        local.y = Mathf.Clamp(local.y, bounds.yMin, bounds.yMax);
+        local.z = 0f;
+        rectTransform.position = canvasRect.TransformPoint(local);
+
         // Update pointer position and process hover/drag
         if(WorldSpaceCursor) {
             pointerEventData.position = Camera.main.WorldToScreenPoint(transform.position);
-            
+
         } else {
             pointerEventData.position = rectTransform.position;
         }
 
-        
-        
-        pointerEventData.delta = movement; // Add delta for drag events
+        pointerEventData.delta = pointerEventData.position - lastScreenPosition; // Add delta for drag events
+        lastScreenPosition = pointerEventData.position;
         ProcessHover();
-        
+
         if (isDragging && dragHandler != null)
         {
             ExecuteEvents.Execute(dragHandler, pointerEventData, ExecuteEvents.dragHandler);
         }
-        
-        // Handle clicking
-        if (Input.GetButtonDown("Submit"))
+
+        // Handle clicking (Submit, or the controller trigger)
+        bool pressed = Input.GetButtonDown("Submit") || (xrTrigger && !xrTriggerHeld);
+        bool released = Input.GetButtonUp("Submit") || (!xrTrigger && xrTriggerHeld);
+        xrTriggerHeld = xrTrigger;
+        if (pressed)
         {
             HandlePress();
             cursorImage.color = clickedColor;
         }
-        else if (Input.GetButtonUp("Submit"))
+        else if (released)
         {
             HandleRelease();
             cursorImage.color = normalColor;
         }
+    }
+
+    private void DrawRay(Vector3 from, Vector3 to)
+    {
+        if (RayWidth <= 0f) return;
+        if (rayLine == null)
+        {
+            var go = new GameObject("Controller Ray");
+            rayLine = go.AddComponent<LineRenderer>();
+            rayLine.useWorldSpace = true;
+            rayLine.positionCount = 2;
+            rayLine.widthMultiplier = RayWidth;
+            rayLine.material = new Material(Shader.Find("Sprites/Default"));
+            rayLine.startColor = new Color(1f, 1f, 1f, 0.8f);
+            rayLine.endColor = new Color(1f, 1f, 1f, 0.2f);
+        }
+        rayLine.enabled = true;
+        rayLine.SetPosition(0, from);
+        rayLine.SetPosition(1, to);
     }
 
     private void ProcessHover()
@@ -181,6 +237,15 @@ public class VirtualCursor : MonoBehaviour
         // Restore system cursor
         Cursor.visible = true;
         Cursor.lockState = CursorLockMode.None;
+        if (rayLine != null) rayLine.enabled = false;
+        // A release while hidden would be lost: end an open press/drag now
+        if (pointerEventData != null && (xrTriggerHeld || isDragging)) HandleRelease();
+        xrTriggerHeld = false;
+    }
+
+    void OnDestroy()
+    {
+        if (rayLine != null) Destroy(rayLine.gameObject);
     }
 
     public void ToggleCursor(bool state)

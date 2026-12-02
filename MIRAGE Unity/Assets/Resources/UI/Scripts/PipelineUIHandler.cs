@@ -41,6 +41,11 @@ public class PipelineUIHandler : MonoBehaviour
     private InpaintingRunner inpaintingRunner;
     private YOLOSegmentationRunner segmentationRunner;
     private EffectSelectorPanel effectSelector;
+    private PartParsingRunner partParsingRunner;
+    private PoseRunner poseRunner;
+    // Body parts (optional SCHP model) and the bone card (optional pose model) are listed on a second page of the class column
+    private readonly List<GameObject> objectToggles = new List<GameObject>();
+    private readonly List<GameObject> bodyPartToggles = new List<GameObject>();
 
     private void Awake()
     {
@@ -50,6 +55,8 @@ public class PipelineUIHandler : MonoBehaviour
         if (LayerSettings == null) LayerSettings = new List<Toggle>();
         foreach (EffectType type in Enum.GetValues(typeof(EffectType)))
             effectSettings[type] = new List<EffectSetting>();
+        AddBodyPartClasses();
+        AddBoneCard();
         if (CheckBoxPrefab == null || CheckBoxContainer == null) return;
         foreach (var setting in ClassSettings)
         {
@@ -58,7 +65,77 @@ public class PipelineUIHandler : MonoBehaviour
             if (checkbox.text != null) checkbox.text.text = setting.ClassName;
             checkbox.ClassSetting = setting;
             classToggles.Add(checkbox);
+            if (setting.IsBodyPart || setting.IsBoneCard)
+            {
+                checkbox.gameObject.SetActive(false);
+                bodyPartToggles.Add(checkbox.gameObject);
+            }
+            else objectToggles.Add(checkbox.gameObject);
         }
+        BuildBodyPartPageSwitch();
+    }
+
+    /// <summary>
+    /// Body parts are only offered if the PartParsing model (SCHP) is part of the scene and has an ONNX assigned.
+    /// They are regular classes (with body part IDs, see BodyParts.cs), so presets can store them.
+    /// </summary>
+    private void AddBodyPartClasses()
+    {
+        var runner = FindAnyObjectByType<PartParsingRunner>(FindObjectsInactive.Include);
+        if (runner == null || runner.ModelAsset == null) return;
+        var known = new HashSet<string>(ClassSettings.Where(item => item.ClassID != null)
+            .Select(item => MiragePresetStore.ClassKey(item.ClassID)), StringComparer.Ordinal);
+        foreach (var part in BodyPartClassSettings())
+        {
+            // Hide parts the assigned model cannot predict (e.g. gloves/socks with the SegFormer ATR model)
+            if (!part.ClassID.Any(code => runner.SupportsPart(BodyParts.PartOf(code)))) continue;
+            if (known.Add(MiragePresetStore.ClassKey(part.ClassID))) ClassSettings.Add(part);
+        }
+    }
+
+    /// <summary>
+    /// The bone-gradient card is only offered if the pose model is part of the scene and has an ONNX assigned.
+    /// It edits DR per bone (<see cref="BoneDrPanel"/>) that is stored in <see cref="MiragePreset.bones"/>, not as object classes.
+    /// </summary>
+    private void AddBoneCard()
+    {
+        var runner = FindAnyObjectByType<PoseRunner>(FindObjectsInactive.Include);
+        if (runner == null || runner.ModelAsset == null) return;
+        if (ClassSettings.Any(item => item.IsBoneCard)) return;
+        ClassSettings.Add(new ClassSetting { ClassName = "Bones (gradient)", ClassID = new[] { Skeleton.CardCode } });
+    }
+
+    /// <summary>
+    /// Selectable body regions (the regions of Rixen et al., see <see cref="BodyParts.Regions"/>). Each region is controlled by one
+    /// opacity/blur graph (<see cref="RegionDr"/>) instead of individual effect panels.
+    /// </summary>
+    private static List<ClassSetting> BodyPartClassSettings()
+    {
+        ClassSetting Group(string name, params int[] parts) =>
+            new ClassSetting { ClassName = name, ClassID = parts.Select(part => BodyParts.Encode(part)).ToArray() };
+        // Regions without labels (Neck, Hands, Watch) cannot be predicted and are not offered
+        return BodyParts.Regions.Where(region => region.Parts.Length > 0).Select(region => Group(region.Name, region.Parts)).ToList();
+    }
+
+    /// <summary>
+    /// The class column is narrow, so a switch at its top toggles between the object classes and the body parts of a person.
+    /// Selections are kept when switching pages.
+    /// </summary>
+    private void BuildBodyPartPageSwitch()
+    {
+        if (bodyPartToggles.Count == 0) return;
+        var pageSwitch = Instantiate(CheckBoxPrefab, CheckBoxContainer).GetComponent<ToggleClass>();
+        if (pageSwitch == null) return;
+        pageSwitch.IsPageSwitch = true;
+        string pageName = ClassSettings.Any(setting => setting.IsBodyPart) ? "Body Parts >" : "Bones >";
+        if (pageSwitch.text != null) pageSwitch.text.text = pageName;
+        pageSwitch.OnPageSwitch = showBodyParts =>
+        {
+            if (pageSwitch.text != null) pageSwitch.text.text = showBodyParts ? "< Objects" : pageName;
+            foreach (var toggle in objectToggles) if (toggle != null) toggle.SetActive(!showBodyParts);
+            foreach (var toggle in bodyPartToggles) if (toggle != null) toggle.SetActive(showBodyParts);
+        };
+        pageSwitch.transform.SetSiblingIndex(Mathf.Min(1, CheckBoxContainer.childCount - 1)); // directly below the header
     }
 
     private IEnumerator Start()
@@ -83,6 +160,8 @@ public class PipelineUIHandler : MonoBehaviour
             .Where(behaviour => behaviour.gameObject.scene == gameObject.scene && behaviour.gameObject.activeInHierarchy)
             .OfType<IEffectHandler>().ToList();
         segmentationRunner = FindAnyObjectByType<YOLOSegmentationRunner>();
+        partParsingRunner = FindAnyObjectByType<PartParsingRunner>();
+        poseRunner = FindAnyObjectByType<PoseRunner>();
         depthRunner = FindAnyObjectByType<DepthEstimationRunner>();
         var pipeline = FindAnyObjectByType<Pipeline>();
         inpaintingRunner = pipeline != null ? pipeline.ActiveInpaintingModel :
@@ -230,7 +309,15 @@ public class PipelineUIHandler : MonoBehaviour
         var preset = EmptyPreset(name);
         foreach (var panel in classPanels.Where(panel => panel != null))
         {
+            if (panel.BoneDr != null)
+            {
+                // Bones are not object classes: stored in their own section
+                preset.bones = panel.BoneDr.ToPreset();
+                if (preset.bones.items.Any(bone => bone.opacity > 0)) preset.inpaintingEnabled = true;
+                continue;
+            }
             var category = new MiragePresetClass { classIds = (int[])panel.ClassSetting.ClassID.Clone(), effects = new List<MiragePresetEffect>() };
+            if (panel.Dr != null) category.effects.AddRange(panel.Dr.ToEffects());
             foreach (var effect in panel.effectPanels.Where(effect => effect != null))
                 category.effects.Add(new MiragePresetEffect
                 {
@@ -296,23 +383,39 @@ public class PipelineUIHandler : MonoBehaviour
             error = "This preset uses an object category that is unavailable in this scene. The current settings were kept.";
             return false;
         }
+        if (preset.bones != null && !ClassSettings.Any(category => category.IsBoneCard))
+        {
+            error = "This preset uses bone gradients, which need the pose model (PoseEstimation prefab with an ONNX). The current settings were kept.";
+            return false;
+        }
         var layers = new HashSet<string>(LayerSettings.Where(layer => layer != null).Select(layer => layer.gameObject.name), StringComparer.Ordinal);
         if (preset.layers.Any(layer => !layers.Contains(layer.name)))
         {
             error = "This preset uses display layers that are unavailable in this scene. The current settings were kept.";
             return false;
         }
-        foreach (var effect in preset.classes.SelectMany(category => category.effects))
+        foreach (var category in preset.classes)
         {
-            if (!Enum.TryParse(effect.effect, out EffectType type) || !Enum.IsDefined(typeof(EffectType), type))
+            // Body regions are restored into the opacity/blur graph, which needs no effect panel prefab
+            bool region = category.classIds.Length > 0 && BodyParts.IsPartId(category.classIds[0]);
+            if (region && category.effects.Any(effect => effect.effect != nameof(EffectType.Opacity) &&
+                effect.effect != nameof(EffectType.GaussianBlur) && effect.effect != nameof(EffectType.Outline)))
             {
-                error = "This preset uses an unsupported effect. The current settings were kept.";
+                error = "Body regions only support opacity, blur and outline. The current settings were kept.";
                 return false;
             }
-            if (ClassPanelPrefab == null || ClassContainer == null || EffectPrefab(type) == null)
+            foreach (var effect in category.effects)
             {
-                error = "The scene is missing an effect panel required by this preset. Ask the maintainer to check the UI prefabs.";
-                return false;
+                if (!Enum.TryParse(effect.effect, out EffectType type) || !Enum.IsDefined(typeof(EffectType), type))
+                {
+                    error = "This preset uses an unsupported effect. The current settings were kept.";
+                    return false;
+                }
+                if (ClassPanelPrefab == null || ClassContainer == null || (!region && EffectPrefab(type) == null))
+                {
+                    error = "The scene is missing an effect panel required by this preset. Ask the maintainer to check the UI prefabs.";
+                    return false;
+                }
             }
         }
         return true;
@@ -354,6 +457,11 @@ public class PipelineUIHandler : MonoBehaviour
                 if (panel == null) throw new InvalidOperationException("Class panel prefab has no ClassPanel component.");
                 panel.Initialize(setting);
                 replacements.Add(panel);
+                if (panel.Dr != null)
+                {
+                    panel.RestoreDr(category.effects);
+                    continue;
+                }
                 foreach (var saved in category.effects)
                 {
                     var type = (EffectType)Enum.Parse(typeof(EffectType), saved.effect);
@@ -368,6 +476,15 @@ public class PipelineUIHandler : MonoBehaviour
                     effect.RestorePreset(saved);
                 }
             }
+            if (preset.bones != null)
+            {
+                ClassSetting bonesSetting = ClassSettings.First(item => item.IsBoneCard);
+                var panel = Instantiate(ClassPanelPrefab, ClassContainer).GetComponent<ClassPanel>();
+                if (panel == null) throw new InvalidOperationException("Class panel prefab has no ClassPanel component.");
+                panel.Initialize(bonesSetting);
+                replacements.Add(panel);
+                panel.RestoreBoneDr(preset.bones);
+            }
         }
         catch (Exception exception)
         {
@@ -378,6 +495,7 @@ public class PipelineUIHandler : MonoBehaviour
         classPanels.Clear();
         classPanels.AddRange(replacements);
         var selected = new HashSet<string>(preset.classes.Select(category => MiragePresetStore.ClassKey(category.classIds)), StringComparer.Ordinal);
+        if (preset.bones != null) selected.Add(MiragePresetStore.ClassKey(new[] { Skeleton.CardCode }));
         foreach (var checkbox in classToggles)
             checkbox.SetSelectedWithoutNotify(selected.Contains(MiragePresetStore.ClassKey(checkbox.ClassSetting.ClassID)));
         if (!ApplyData(preset)) return false;
@@ -403,13 +521,28 @@ public class PipelineUIHandler : MonoBehaviour
                 else
                 {
                     effectSettings[type].Add(new PostProcessorSetting(classId,
-                        new Color(effect.rgba[0], effect.rgba[1], effect.rgba[2], effect.rgba[3]), effect.minimum, effect.maximum));
+                        new Color(effect.rgba[0], effect.rgba[1], effect.rgba[2], effect.rgba[3]), effect.minimum, effect.maximum)
+                        { Width = effect.width });
                     if (type == EffectType.Opacity) AddInpainting(classId, effect.minimum, effect.maximum);
                 }
             }
+            // Bone-gradient DR (pose model). Opacity on bones inpaints whole persons; the Opacity effect redraws every person pixel
+            // with the opacity of the bone field (1 where the bones have no DR).
+            bool bonesActive = BoneDrSet.HasDr(preset.bones) && poseRunner != null && poseRunner.enabled && poseRunner.IsPrepared;
+            if (BoneDrSet.HasDr(preset.bones) && !bonesActive)
+                Debug.LogWarning("[MIRAGE PRESET] Bone gradients were not applied: the pose model is not running. Check the PoseEstimation object.", this);
+            if (poseRunner != null)
+            {
+                poseRunner.SetBoneDr(BoneDrSet.ToValues(preset.bones), preset.bones != null ? preset.bones.fade : Skeleton.DefaultFade);
+                poseRunner.IsEnabled = bonesActive;
+            }
+            if (bonesActive && poseRunner.UsesOpacity) AddInpainting(BodyParts.PersonClassId, 0, 100);
             foreach (var handler in effectHandlers)
                 if (handler != null && effectSettings.TryGetValue(handler.EffectType, out List<EffectSetting> settings))
                     handler.UpdateClasses(settings);
+            foreach (var handler in effectHandlers)
+                if (handler is PostProcessor processor)
+                    processor.SetBoneDr(bonesActive && poseRunner.UsesEffect(processor.EffectType), bonesActive ? poseRunner.MaxOutlinePx : 0f);
             foreach (var layer in preset.layers)
             {
                 var toggle = LayerSettings.FirstOrDefault(item => item != null && item.gameObject.name == layer.name);
@@ -429,6 +562,9 @@ public class PipelineUIHandler : MonoBehaviour
                     if (control.SliderText != null) control.SliderText.text = setting.updateRate.ToString("0.00");
                 }
             }
+            // The (expensive) body part model only runs while a body part is selected
+            if (partParsingRunner != null)
+                partParsingRunner.IsEnabled = preset.classes.Any(category => category.classIds.Any(BodyParts.IsPartId));
             if (depthRunner != null) depthRunner.IsEnabled = preset.depthEnabled;
             if (inpaintingRunner != null) inpaintingRunner.IsEnabled = preset.inpaintingEnabled;
             // Model state is set directly; Start-order-dependent toggle callbacks are not needed.
@@ -438,7 +574,7 @@ public class PipelineUIHandler : MonoBehaviour
             if (pipeline != null) pipeline.NotifySettingsChanged();
             try
             {
-                if (StudyManager.Instance != null) StudyManager.Instance.LogSettings(effectSettings, LayerSettings);
+                if (StudyManager.Instance != null) StudyManager.Instance.LogSettings(effectSettings, LayerSettings, bonesActive ? preset.bones : null);
             }
             catch (Exception)
             {
@@ -497,4 +633,10 @@ public struct ClassSetting
 {
     public string ClassName;
     public int[] ClassID;
+
+    /// <summary>True if this setting selects body parts of a person instead of an object class</summary>
+    public bool IsBodyPart => ClassID != null && ClassID.Length > 0 && BodyParts.IsPartId(ClassID[0]) && !IsBoneCard;
+
+    /// <summary>True if this setting is the bone-gradient card (pose model), which is not an object class</summary>
+    public bool IsBoneCard => ClassID != null && ClassID.Length == 1 && ClassID[0] == Skeleton.CardCode;
 }

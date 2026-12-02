@@ -12,6 +12,34 @@ uint MaskHeight;
 uint NumObjects;
 uint MaxObjects;
 
+// Body part settings (ClassId >= 1000, see BodyParts.cs) select single pixels instead of whole objects
+struct InpaintingSetting {
+    int ClassId;
+    float MinDepth;
+    float MaxDepth;
+};
+StructuredBuffer<InpaintingSetting> SelectedClasses;
+StructuredBuffer<float> DepthBuffer;
+uint NumSelectedClasses;
+int UseDepthFilter;
+
+bool IsPartSelected(int classCode, int objectId)
+{
+    if (classCode < 1000) return false;
+    float depth = 0;
+    if (UseDepthFilter != 0) {
+        depth = DepthBuffer[objectId];
+        if (!isfinite(depth) || depth <= 0) return false;
+    }
+    for (uint i = 0; i < NumSelectedClasses; i++) {
+        InpaintingSetting setting = SelectedClasses[i];
+        if (setting.ClassId == classCode &&
+            (UseDepthFilter == 0 || (depth >= setting.MinDepth && depth <= setting.MaxDepth)))
+            return true;
+    }
+    return false;
+}
+
 [numthreads(64,1,1)]
 void InitBounds(uint3 id : SV_DispatchThreadID)
 {
@@ -28,11 +56,16 @@ void InitBounds(uint3 id : SV_DispatchThreadID)
 void CreateMask(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= MaskWidth || id.y >= MaskHeight) return;
-    int objectId = YOLOMaskBuffer[id.y * MaskWidth + id.x].x;
+    int2 info = YOLOMaskBuffer[id.y * MaskWidth + id.x];
+    int objectId = info.x;
     bool valid = objectId >= 0 && objectId < (int)min(NumObjects, MaxObjects);
     // Do not index a buffer in a compound boolean: shader compilers may
     // evaluate both sides, including an invalid background object ID.
-    if (valid) valid = ValidObjects[objectId] != 0;
+    if (valid)
+    {
+        valid = ValidObjects[objectId] != 0;
+        if (!valid) valid = IsPartSelected(info.y, objectId);
+    }
     uint y = MaskHeight - 1 - id.y;
     RawMask[uint2(id.x, y)] = valid ? 1.0 : 0.0;
     if (!valid) return;

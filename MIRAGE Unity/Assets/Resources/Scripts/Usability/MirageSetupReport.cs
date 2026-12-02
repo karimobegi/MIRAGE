@@ -36,6 +36,14 @@ namespace Mirage.Usability
                     "The maintainer needs to restore the depth component, even if distance filtering is off.", true);
             else CheckModel(issues, depth, "Depth estimation", depth.IsEnabled, requirePreparedModels);
 
+            // Optional body part model: only reported when the PartParsing prefab was added to the scene
+            var bodyParts = Object.FindAnyObjectByType<PartParsingRunner>(FindObjectsInactive.Include);
+            if (bodyParts != null && bodyParts.ModelAsset == null)
+                Add(issues, "BODY_PARTS_MODEL_MISSING", "The body part component has no installed model, so body parts are hidden.",
+                    "Assign the SCHP ONNX (LIP, 473x473) to the PartParsing object's Model Asset, or remove the PartParsing object. See Models/SCHP/README.md.", false);
+            else if (bodyParts != null && bodyParts.IsEnabled)
+                CheckModel(issues, bodyParts, "Body part segmentation", true, requirePreparedModels);
+
             var inpainting = pipeline.ActiveInpaintingModel;
             if (inpainting != null && inpainting.IsEnabled)
                 CheckModel(issues, inpainting, "Object removal", true, requirePreparedModels);

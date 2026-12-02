@@ -23,6 +23,31 @@ float GaussianWeightFast(int x, float invTwoSigmaSq)
     return exp((float)(x * x) * invTwoSigmaSq);
 }
 
+// Blur of a pixel from the setting of its class and/or the bone-gradient DR field (the stronger blur wins). False if not blurred.
+// The bone field varies smoothly over a person, so the blur strength does too.
+bool GetBlur(int outputIndex, int objectId, int classIndex, out int radius, out float invTwoSigmaSq)
+{
+    float4 effectColor = GetColorForClassAndDepth(classIndex, ReadObjectDepth(objectId));
+    float sigma = 0;
+    radius = 0;
+    if (effectColor.r > 0)
+    {
+        radius = clamp((int)(effectColor.r * 255), 1, 30);
+        sigma = max(0.1f, effectColor.g * 255.0f);
+    }
+    [branch] if (IsBoneDrPixel(objectId, classIndex))
+    {
+        float boneSigma = BONE_MAX_BLUR_SIGMA * saturate(ReadBoneDr(outputIndex).y);
+        if (boneSigma >= BONE_MIN_BLUR_SIGMA && boneSigma > sigma)
+        {
+            sigma = boneSigma;
+            radius = clamp((int)ceil(3.0 * boneSigma), 1, BONE_MAX_BLUR_RADIUS);
+        }
+    }
+    invTwoSigmaSq = -0.5f / max(1e-4f, sigma * sigma);
+    return radius > 0;
+}
+
 [numthreads(8,8,1)]
 void HorizontalBlur(uint3 id : SV_DispatchThreadID)
 {
@@ -36,18 +61,15 @@ void HorizontalBlur(uint3 id : SV_DispatchThreadID)
     int2 c = outputArray[outputIndex];
     int objectId = c.x;
     int classIndex = c.y;
-    float depth = ReadObjectDepth(objectId);
 
     int2 inputCoord = int2(id.x, inputHeight - 1 - id.y);
     float4 color = float4(0, 0, 0, 0);
     float weightSum = 0;
 
-    float4 effectColor = GetColorForClassAndDepth(classIndex, depth);
-    if (effectColor.r > 0)
+    int radius;
+    float invTwoSigmaSq;
+    if (GetBlur(outputIndex, objectId, classIndex, radius, invTwoSigmaSq))
     {
-        int radius = clamp((int)(effectColor.r * 255), 1, 30);
-        float sigma = max(0.1f, effectColor.g * 255.0f);
-        float invTwoSigmaSq = -0.5f / (sigma * sigma);
         int maxCoordX = (int)inputWidth - 1;
         
         for (int i = -radius; i <= radius; i++)
@@ -78,15 +100,12 @@ void VerticalBlur(uint3 id : SV_DispatchThreadID)
     int2 c = outputArray[outputIndex];
     int objectId = c.x;
     int classIndex = c.y;
-    float depth = ReadObjectDepth(objectId);
 
     int2 inputCoord = int2(id.x, inputHeight - 1 - id.y);
-    float4 effectColor = GetColorForClassAndDepth(classIndex, depth);
-    if (effectColor.r > 0)
+    int radius;
+    float invTwoSigmaSq;
+    if (GetBlur(outputIndex, objectId, classIndex, radius, invTwoSigmaSq))
     {
-        int radius = clamp((int)(effectColor.r * 255.0f), 1, 30);
-        float sigma = max(0.1f, effectColor.g * 255.0f);
-        float invTwoSigmaSq = -0.5f / (sigma * sigma);
         int maxCoordY = (int)inputHeight - 1;
 
         float4 color = float4(0, 0, 0, 0);

@@ -41,10 +41,32 @@ public class EffectSelectorPanel : MonoBehaviour
         activeClassPanel = panel;
         gameObject.SetActive(true);
         transform.position = panel.popupPosition.position;
+
+        // Body parts are pixel regions, so only effects that work on pixels are offered (no bounding boxes, icons, info...)
+        bool bodyPart = panel.ClassSetting.IsBodyPart;
+        foreach (var button in GetComponentsInChildren<EffectButton>(true))
+            button.gameObject.SetActive(!bodyPart || SupportsBodyParts(button.effectType));
     }
 
 
 
+
+    /// <summary>
+    /// Effects that work on pixels and thus can be applied to body parts
+    /// </summary>
+    private static bool SupportsBodyParts(EffectType effect) {
+        switch (effect) {
+            case EffectType.ColorArea:
+            case EffectType.Outline:
+            case EffectType.Opacity:
+            case EffectType.Inpainting:
+            case EffectType.GaussianBlur:
+            case EffectType.Kuwahara:
+                return true;
+            default:
+                return false;
+        }
+    }
 
     public void RegisterEffectButton(EffectButton button) {
         button.GetComponent<Button>().onClick.AddListener(() => {

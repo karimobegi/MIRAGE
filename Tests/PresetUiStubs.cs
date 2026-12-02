@@ -29,6 +29,7 @@ namespace UnityEngine
                  (inactive == FindObjectsInactive.Include || component.gameObject.activeInHierarchy))).ToArray();
         }
         public static T FindAnyObjectByType<T>() where T : Object => FindObjectsByType<T>(FindObjectsSortMode.None).FirstOrDefault();
+        public static T FindAnyObjectByType<T>(FindObjectsInactive inactive) where T : Object => FindObjectsByType<T>(inactive, FindObjectsSortMode.None).FirstOrDefault();
         public static GameObject Instantiate(GameObject prefab, Transform parent)
         {
             var clone = prefab.Factory();
@@ -69,7 +70,8 @@ namespace UnityEngine
         public T GetComponentInChildren<T>(bool inactive = false) where T : class => gameObject.GetComponentInChildren<T>(inactive);
         public T[] GetComponentsInChildren<T>(bool inactive = false) where T : class => gameObject.GetComponentsInChildren<T>(inactive);
     }
-    public class Transform : Component { public Transform parent; public readonly List<GameObject> Children = new List<GameObject>(); }
+    public class Transform : Component { public Transform parent; public readonly List<GameObject> Children = new List<GameObject>(); public int childCount => Children.Count; public void SetSiblingIndex(int index) { } }
+    public static class Mathf { public static int Min(int a, int b) => a < b ? a : b; }
     public class MonoBehaviour : Component { public bool enabled = true; }
     public class Sprite : Object { }
     public struct Color
@@ -141,13 +143,34 @@ public class DepthToggle : MonoBehaviour { }
 public class InpaintingToggle : MonoBehaviour { }
 public class ModelRunner : MonoBehaviour { public float UpdateRate = 1; public bool IsEnabled = true; public UnityEngine.Object ModelAsset; public void SetUpdateRate(float value) { UpdateRate = value; } }
 public class YOLOSegmentationRunner : ModelRunner { }
+public class PartParsingRunner : ModelRunner { public bool SupportsPart(int lipLabel) => true; }
 public class DepthEstimationRunner : ModelRunner { public bool UsesMetricDepth; }
 public class InpaintingRunner : ModelRunner { }
+// Bone-gradient DR seams: record what the UI applied
+public class PoseRunner : ModelRunner
+{
+    public bool IsPrepared = true; public float Fade; public BoneDrValue[] Values = new BoneDrValue[0];
+    public bool UsesOpacity, UsesBlur, UsesOutline; public float MaxOutlinePx;
+    public void SetBoneDr(IList<BoneDrValue> values, float fade)
+    {
+        Values = new List<BoneDrValue>(values).ToArray(); Fade = fade; UsesOpacity = UsesBlur = UsesOutline = false; MaxOutlinePx = 0;
+        foreach (var v in Values) { UsesOpacity |= v.Opacity > 0; UsesBlur |= v.Blur > 0; UsesOutline |= v.Outline > 0; MaxOutlinePx = Math.Max(MaxOutlinePx, v.Outline); }
+    }
+    public bool UsesEffect(EffectType type) => type == EffectType.Opacity ? UsesOpacity : type == EffectType.GaussianBlur ? UsesBlur : type == EffectType.Outline && UsesOutline;
+}
+public class PostProcessor : MonoBehaviour, IEffectHandler
+{
+    public EffectType Type; public EffectType EffectType => Type; public bool BoneDrRequested; public float BoneOutlinePx;
+    public List<EffectSetting> Values = new List<EffectSetting>();
+    public void UpdateClasses(List<EffectSetting> values) { Values = new List<EffectSetting>(values); }
+    public void UpdateClasses() { }
+    public void SetBoneDr(bool requested, float maxOutlinePx = 0f) { BoneDrRequested = requested; BoneOutlinePx = maxOutlinePx; }
+}
 public class Pipeline : MonoBehaviour { public InpaintingRunner ActiveInpaintingModel; public int SettingsChanges; public void NotifySettingsChanged() { SettingsChanges++; } }
 public class StudyManager : MonoBehaviour
 {
     public static StudyManager Instance;
-    public void LogSettings(Dictionary<EffectType, List<EffectSetting>> effects, List<Toggle> layers) { }
+    public void LogSettings(Dictionary<EffectType, List<EffectSetting>> effects, List<Toggle> layers, MiragePresetBones bones = null) { }
 }
 public class PresetProbeHandler : MonoBehaviour, IEffectHandler
 {

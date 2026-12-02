@@ -2,6 +2,15 @@
 
 #include "SegmentationCommon.hlsl"
 
+// Opacity: draws the pixels of selected objects/body parts with the opacity of their setting (color.a = opacity of the OBJECT)
+// over the inpainted background (the Opacity effect also selects the class for inpainting).
+//
+// Bone-gradient DR: while the bones use opacity, whole persons are inpainted, so EVERY person pixel is drawn here, with the opacity
+// 1 - bone opacity DR (1 where the bones have no DR). Combined with a class setting the lower opacity (= stronger DR) wins.
+//
+// The Pipeline runs this effect after the other image effects: a pixel already drawn by e.g. the Gaussian blur keeps its blurred
+// colour and gets this opacity, so blur and opacity on the same region combine instead of the blur hiding the opacity.
+
 RWTexture2D<float4> Result;
 Texture2D<float4> InputTexture;
 StructuredBuffer<int2> outputArray;
@@ -9,9 +18,6 @@ int width;  // output width
 int height; // output height
 uint inputWidth;  // Add input texture width
 uint inputHeight; // Add input texture height
-
-// You can adjust this value to control the opacity of masked areas
-static const float maskOpacity = 0.5;
 
 [numthreads(8,8,1)]
 void CSMain (uint3 id : SV_DispatchThreadID)
@@ -21,11 +27,11 @@ void CSMain (uint3 id : SV_DispatchThreadID)
     // Calculate scaling factors
     float scaleX = (float)width / inputWidth;
     float scaleY = (float)height / inputHeight;
-    
+
     // Calculate the corresponding position in the output buffer
     int outputX = (int)(id.x * scaleX);
     int outputY = (int)(id.y * scaleY);
-    
+
     // Get index in the output array
     int outputIndex = outputY * width + outputX;
     int2 c = outputArray[outputIndex];
@@ -34,27 +40,22 @@ void CSMain (uint3 id : SV_DispatchThreadID)
 
     // Calculate coordinates for the input and result textures
     int2 inputCoord = int2(id.x, inputHeight - 1 - id.y);
-    
-    // Get the input texture color
-    float4 inputColor = InputTexture[inputCoord];
-    
-    // Check if there's already a color at this position
-    float4 existingColor = Result[inputCoord];
-    if (existingColor.a > 0)
-    {
-        return; // Skip if pixel is already processed
-    }
 
     float depth = ReadObjectDepth(objectId);
-    float4 effectColor = GetColorForClassAndDepth(classIndex, depth);        
-    if (effectColor.a > 0)
-    {
-        // Blend the input color with the effect color
-        Result[inputCoord] = float4(inputColor.rgb, effectColor.a);
-    }
-    else if(Result[inputCoord].a == 0) {
-            Result[inputCoord] = float4(0, 0, 0, 0);
-        
-    }
+    int setting = FindSettingIndex(classIndex, depth);
+    bool apply = setting >= 0;
+    float opacity = 1.0;
+    [branch] if (apply) opacity = selectedClasses[setting].color.a;
 
+    [branch] if (IsBoneDrPixel(objectId, classIndex))
+    {
+        apply = true;
+        opacity = min(opacity, 1.0 - saturate(ReadBoneDr(outputIndex).x));
+    }
+    if (!apply) return;
+
+    float4 existingColor = Result[inputCoord];
+    Result[inputCoord] = existingColor.a > 0
+        ? float4(existingColor.rgb, existingColor.a * opacity)
+        : float4(InputTexture[inputCoord].rgb, opacity);
 }

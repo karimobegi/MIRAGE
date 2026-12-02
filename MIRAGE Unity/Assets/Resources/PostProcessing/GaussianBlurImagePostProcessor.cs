@@ -74,16 +74,18 @@ public class GaussianBlurImagePostProcessor : ImagePostProcessor
         int groupsY = Mathf.CeilToInt(segmentationRunner.ImageHeight / 8f);
 
         // Set common buffers and parameters
-        activeShader.SetBuffer(horizontalKernel, "outputArray", segmentationRunner.OutputBuffer);
+        activeShader.SetBuffer(horizontalKernel, "outputArray", segmentationRunner.ActiveOutputBuffer);
         activeShader.SetBuffer(horizontalKernel, "objectDepths", depthEstimationRunner.ObjectDepthBuffer);
         activeShader.SetTexture(horizontalKernel, "InputTexture", Input);
         activeShader.SetTexture(horizontalKernel, "TempResult", temporaryRT);
+        BindBoneField(activeShader, horizontalKernel);
+        BindBoneField(activeShader, verticalKernel);
 
         // Horizontal pass
         activeShader.Dispatch(horizontalKernel, groupsX, groupsY, 1);
 
         // Vertical pass writes directly to Result (already cleared by Pipeline before post-processing)
-        activeShader.SetBuffer(verticalKernel, "outputArray", segmentationRunner.OutputBuffer);
+        activeShader.SetBuffer(verticalKernel, "outputArray", segmentationRunner.ActiveOutputBuffer);
         activeShader.SetBuffer(verticalKernel, "objectDepths", depthEstimationRunner.ObjectDepthBuffer);
         activeShader.SetTexture(verticalKernel, "InputTexture", Input);
         activeShader.SetTexture(verticalKernel, "TempResult", temporaryRT);
